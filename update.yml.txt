@@ -1,0 +1,51 @@
+name: update
+
+on:
+  schedule:
+    # 日本時間の 09:30 / 13:30 / 17:30（月〜土）。朝は前日のニューヨーク終値が確定した後、
+    # 昼と夕方は、財務大臣の会見（閣議後）や日中の発言を拾うために実行する
+    - cron: "30 0,4,8 * * 1-6"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: テスト
+        run: |
+          python -I test_analyze.py
+          python -I test_big.py
+
+      - name: データ取得
+        run: python fetch.py
+
+      - name: 財務大臣の発言を取得（失敗しても続行）
+        run: python statements.py || true
+
+      - name: 分析と予測の記録
+        run: python analyze.py
+
+      - name: 変更を保存
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add usdjpy.csv source.txt predictions.json bigmoves.json data.json statements.json
+          if git diff --cached --quiet; then
+            echo "変更なし"
+          else
+            git commit -m "データ更新 $(date -u +%Y-%m-%d)"
+            git push
+          fi
