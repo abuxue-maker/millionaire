@@ -1,1 +1,56 @@
-{"updated":null,"ok":false,"error":"初回の自動更新で取得します","items":[]}
+{
+ "updated": "2026-12-11 13:21 UTC",
+ "ok": true,
+ "error": "",
+ "items": [
+  {
+   "date": "2026-12-11",
+   "title": "12月11日 片山財務大臣兼内閣府特命担当大臣閣議後記者会見の概要",
+   "url": "https://www.mof.go.jp/public_relations/conference/./my20261211.html",
+   "level": 1,
+   "hits": []
+  },
+  {
+   "date": "2026-12-08",
+   "title": "12月8日 片山財務大臣兼内閣府特命担当大臣閣議後記者会見の概要",
+   "url": "https://www.mof.go.jp/public_relations/conference/./my20261208.html",
+   "level": 0,
+   "hits": []
+  },
+  {
+   "date": "2026-12-04",
+   "title": "12月4日 片山財務大臣兼内閣府特命担当大臣閣議後記者会見の概要",
+   "url": "https://www.mof.go.jp/public_relations/conference/./my20261204.html",
+   "level": 0,
+   "hits": []
+  },
+  {
+   "date": "2026-12-01",
+   "title": "12月1日 片山財務大臣兼内閣府特命担当大臣閣議後記者会見の概要",
+   "url": "https://www.mof.go.jp/public_relations/conference/./my20261201.html",
+   "level": 0,
+   "hits": []
+  },
+  {
+   "date": "2026-11-27",
+   "title": "11月27日 片山財務大臣兼内閣府特命担当大臣閣議後記者会見の概要",
+   "url": "https://www.mof.go.jp/public_relations/conference/./my20261127.html",
+   "level": 0,
+   "hits": []
+  },
+  {
+   "date": "2026-11-24",
+   "title": "11月24日 片山財務大臣兼内閣府特命担当大臣閣議後記者会見の概要",
+   "url": "https://www.mof.go.jp/public_relations/conference/./my20261124.html",
+   "level": 0,
+   "hits": []
+  },
+  {
+   "date": "2026-11-20",
+   "title": "11月20日 片山財務大臣兼内閣府特命担当大臣閣議後記者会見の概要",
+   "url": "https://www.mof.go.jp/public_relations/conference/./my20261120.html",
+   "level": 0,
+   "hits": []
+  }
+ ]
+}
