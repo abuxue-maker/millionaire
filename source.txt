@@ -1,1 +1,1 @@
-sample
+Yahoo Finance (JPY=X 日足終値)
