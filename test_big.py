@@ -1,0 +1,533 @@
+import os
+import random
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import bigmove as B  # noqa: E402
+import learn as LN  # noqa: E402
+import statements as S  # noqa: E402
+from sample import synth  # noqa: E402
+
+
+def level_of(text):
+    return S.score(S.minister_sentences(S.html_to_text(text)))
+
+
+class StatementTests(unittest.TestCase):
+    def test_reporter_questions_are_ignored(self):
+        t = "<p>問)為替介入について、断固たる措置を取るべきではないですか。</p><p>答)為替は水準ではなく、安定が重要です。</p>"
+        lv, hits = level_of(t)
+        self.assertEqual(lv, 1)
+        self.assertEqual(hits, [])
+
+    def test_levels(self):
+        cases = [
+            ("<p>答)為替について、あらゆる選択肢を排除せず適切に対応します。</p>", 3),
+            ("<p>答)為替の過度な変動は望ましくありません。</p>", 3),
+            ("<p>答)為替の動きは高い緊張感を持って注視しています。</p>", 2),
+            ("<p>答)為替について断固たる措置を取ります。</p>", 4),
+            ("<p>答)為替介入の有無についてはコメントを差し控えます。</p>", 1),
+            ("<p>答)為替は市場で決まるものです。</p>", 1),
+            ("<p>答)来年度予算について、あらゆる選択肢を排除しません。</p>", 0),   # 為替の話題ではない
+            ("<p>答)本日は特にありません。</p>", 0),
+        ]
+        for text, want in cases:
+            self.assertEqual(level_of(text)[0], want, text)
+
+    def test_opening_statement_counts_and_multiline_answers(self):
+        t = ("<h2>【冒頭発言】</h2><p>為替市場の過度な変動を注視しています。</p>"
+             "<h2>【質疑応答】</h2><p>問)ドル円が上がっていますが。</p>"
+             "<p>答)為替について</p><p>投機的な動きには、あらゆる選択肢を排除せず対応します。</p>")
+        lv, hits = level_of(t)
+        self.assertEqual(lv, 3)
+        self.assertIn("過度な変動", hits)
+
+    def test_reporter_lines_after_answer_are_not_scored(self):
+        t = "<p>答)ご質問の件は承知しました。</p><p>問)為替で断固たる措置は。</p><p>答)コメントしません。</p>"
+        self.assertEqual(level_of(t)[0], 0)
+
+    def test_list_links(self):
+        # 実際の一覧と同じ形: リンクの文字は日付だけで、タイトルはその後ろ。空文字のリンクや副大臣は除く
+        h = ('<h2>大臣</h2><a href="https://www.mof.go.jp/public_relations/conference/my20250522.html"></a>'
+             '<ul><li><a href="https://www.mof.go.jp/public_relations/conference/my20261030.html">10月30日</a> 片山財務大臣兼内閣府特命担当大臣閣議後記者会見の概要</li>'
+             '<li><a href="https://www.mof.go.jp/public_relations/conference/my20261027.html">10月27日</a><span>片山財務大臣兼内閣府特命担当大臣記者会見の概要</span></li>'
+             '<li><a href="/public_relations/conference/my20250912a.html">9月12日</a>加藤財務大臣兼内閣府特命担当大臣記者会見の概要</li></ul>'
+             '<h2>副大臣</h2><ul><li><a href="my20261023.html">10月23日</a> 中谷副大臣、舞立副大臣就任記者会見の概要</li></ul>')
+        got = S.list_links(h)
+        self.assertEqual([d for d, _, _ in got], ["2026-10-30", "2026-10-27", "2025-09-12"])
+        self.assertTrue(got[0][2].endswith("my20261030.html"))
+        self.assertTrue(got[2][2].startswith("https://www.mof.go.jp/public_relations/conference/my20250912a"))
+
+    def test_months_back(self):
+        import datetime as dt
+        self.assertEqual(S.months_back(dt.date(2027, 1, 5), 2), ["202701", "202612"])
+
+
+class BigMoveTests(unittest.TestCase):
+    def test_events_by_hand(self):
+        c = [100.0, 100.4, 101.5, 101.6, 100.0, 100.0]
+        h = [None, 100.9, 101.9, 101.7, 101.6, 100.1]
+        l = [None, 100.0, 100.8, 100.9, 99.9, 99.9]
+        ev = B.events(c, h, l)
+        self.assertEqual(ev["A"][:5], [False, True, False, True, False])   # 翌日の終値が±1円以上
+        self.assertIsNone(ev["A"][5])
+        self.assertEqual(ev["B"][0], False)        # 日中値幅 0.9
+        self.assertEqual(ev["B"][1], True)         # 日中値幅 1.1
+        self.assertEqual(ev["B"][3], True)         # 日中値幅 1.7
+        self.assertEqual(ev["C"][0], True)         # 3日後 101.6 - 100.0
+        self.assertEqual(ev["C"][1], False)        # |100.0-100.4| = 0.4 → 4日目は100.0
+        self.assertIsNone(ev["C"][3])
+
+    def test_tier_rules(self):
+        self.assertEqual(B.tier_of(False, 4, True, 2, True)[0], 0)      # 検証がなければ、発言が強くても通常
+        self.assertEqual(B.tier_of(True, 0, False, 2, True)[0], 1)
+        self.assertEqual(B.tier_of(True, 3, False, 1, False)[0], 2)
+        self.assertEqual(B.tier_of(True, 0, True, 1, True)[0], 2)
+        self.assertEqual(B.tier_of(True, 3, True, 2, True)[0], 3)
+        self.assertEqual(B.tier_of(True, 3, True, 2, False)[0], 2)      # ボラが上昇中でなければ、ビッグチャンスにしない
+
+    def test_features_no_lookahead(self):
+        rnd = random.Random(3)
+        c = [100 + sum(rnd.gauss(0, 0.5) for _ in range(i)) * 0.05 for i in range(600)]
+        v5, v20, zone = B.features(c)
+        c2 = c[:400] + [x + 50 for x in c[400:]]      # 400日目以降を書き換える
+        w5, w20, wz = B.features(c2)
+        for i in range(400):
+            self.assertEqual((v5[i], v20[i], zone[i]), (w5[i], w20[i], wz[i]))
+
+    def test_iid_data_rarely_flagged(self):
+        """変動の集中がない乱数では、状態による偏りはほとんど「優位性あり」にならない。"""
+        flagged = total = 0
+        for seed in range(6):
+            rnd = random.Random(seed)
+            c, h, l, p = [], [], [], 110.0
+            for _ in range(5000):
+                p += rnd.gauss(0, 0.6)
+                c.append(p)
+                h.append(p + 0.3)
+                l.append(p - 0.3)
+            v5, v20, zone = B.features(c)
+            ev = B.events(c, h, l)
+            valid = [i for i in range(len(c)) if v5[i] is not None and zone[i] is not None]
+            split = valid[int(len(valid) * 0.7)]
+            cuts = B.cuts_from(v5, valid[0], split)
+            idx = [i for i in valid if B.cell_of(i, v5, zone, cuts) is not None]
+            for vc in range(3):
+                for z in (False, True):
+                    for k in B.DEFS:
+                        v = B.verdict_cell(idx, (vc, z), k, v5, zone, ev, cuts, split)
+                        total += 1
+                        flagged += v["code"] == "edge"
+        self.assertEqual(total, 108)
+        self.assertLessEqual(flagged, 3, f"{flagged}/{total}")
+
+    def test_clustered_vol_is_detected(self):
+        rows = synth(5600, 7)
+        c = [r[1] for r in rows]
+        h = [x + 0.2 for x in c]
+        l = [x - 0.2 for x in c]
+        d = [r[0] for r in rows]
+        big = B.analyze_big(d, c, h, l, 0, [])
+        self.assertTrue(big["available"])
+        # 変動の集中があるので、ボラが高い状態では大きく動きやすいと判定される
+        v5, _, zone = B.features(c)
+        valid = [i for i in range(len(c)) if v5[i] is not None and zone[i] is not None]
+        split = valid[int(len(valid) * 0.7)]
+        cuts = B.cuts_from(v5, valid[0], split)
+        idx = [i for i in valid if B.cell_of(i, v5, zone, cuts) is not None]
+        ev = B.events(c, h, l)
+        v = B.verdict_cell(idx, (2, False), "A", v5, zone, ev, cuts, split)
+        self.assertEqual(v["code"], "edge")
+        self.assertGreater(v["ratio"], 1.3)
+
+    def test_log_resolution_and_refresh(self):
+        d = [f"2026-01-{i:02d}" for i in range(1, 11)]
+        c = [100, 100, 100, 100, 101.2, 101.2, 101.2, 101.2, 101.2, 101.2]
+        h = l = [None] * 10
+        big = {"available": True, "tier": 2, "level": 3, "state": {"vol": "高", "zone": True}}
+        log = B.update_log([], d[:4], c[:4], h[:4], l[:4], big)            # 4日目まで
+        self.assertEqual(len(log), 1)
+        self.assertIsNone(log[0]["A"])
+        big2 = dict(big, tier=3, level=4)
+        log = B.update_log(log, d[:4], c[:4], h[:4], l[:4], big2)          # 同じ日に、新しい発言を反映
+        self.assertEqual((len(log), log[0]["tier"], log[0]["level"]), (1, 3, 4))
+        log = B.update_log(log, d[:5], c[:5], h[:5], l[:5], big)           # 翌日の結果が出る
+        self.assertTrue(log[0]["A"])                                       # 100 → 101.2
+        self.assertEqual(log[0]["tier"], 3)                                # 結果が出たあとは書き換えない
+        self.assertIsNone(log[0]["B"])                                     # 高安なし
+        self.assertEqual(len(log), 2)
+        log = B.update_log(log, d, c, h, l, big)
+        self.assertTrue(log[0]["C"])                                       # 3日後 101.2
+        s = B.record_summary(log, {"A": 0.1, "B": None, "C": 0.3})
+        self.assertEqual(s["tiers"]["3"]["days"], 1)
+
+
+class HeadlineTests(unittest.TestCase):
+    def test_sign_states_and_counts(self):
+        c = [100, 101, 102, 101, 102, 103]
+        s = B.sign_states(c)
+        self.assertEqual(s, ["U", "U", "D", "U", "U"])
+        cnt, up, tot = B.count_sign(s, 2, 0, len(s))
+        self.assertEqual(cnt, {"UU": [0, 1], "UD": [1, 0], "DU": [1, 0]})   # UU→D, UD→U, DU→U
+        self.assertEqual((up, tot), (2, 3))
+
+    def test_ensemble_shrinks_toward_base(self):
+        cnts = {1: {"U": [10, 0]}, 2: {}, 3: {}, 4: {}}
+        p, comps = B.ensemble(cnts, 0.5, ["D", "D", "D", "U"])
+        self.assertAlmostEqual(comps[0]["p"], (10 + 50) / 110, places=4)    # 10回中10回上がっても、54.5%
+        self.assertAlmostEqual(p, ((10 + 50) / 110 + 1.5) / 4, places=4)
+
+    def test_planted_direction_is_detected_and_iid_is_not(self):
+        rnd = random.Random(1)
+        s = []
+        for _ in range(6000):
+            pu = 0.65 if s[-2:] == ["U", "U"] else 0.5
+            s.append("U" if rnd.random() < pu else "D")
+        split = int(len(s) * 0.7)
+        v = B.head_verdict(s, 2, "UU", split)
+        self.assertEqual((v["code"], v["lean"]), ("edge", "U"))
+        flagged = total = 0
+        for seed in range(6):
+            r = random.Random(100 + seed)
+            s = ["U" if r.random() < 0.5 else "D" for _ in range(5000)]
+            split = int(len(s) * 0.7)
+            for k in B.HEAD_K:
+                for i in range(2 ** k):
+                    pat = format(i, f"0{k}b").replace("0", "U").replace("1", "D")
+                    total += 1
+                    flagged += B.head_verdict(s, k, pat, split)["code"] == "edge"
+        self.assertEqual(total, 180)
+        self.assertLessEqual(flagged, 3, f"{flagged}/{total}")
+
+    def test_walk_has_no_lookahead(self):
+        r = random.Random(5)
+        s = ["U" if r.random() < 0.5 else "D" for _ in range(1500)]
+        s2 = s[:1400] + ["U" if x == "D" else "D" for x in s[1400:]]      # 最後の100日だけ反転
+        a = B.head_walk(s, 1000)
+        b = B.head_walk(s2, 1000)
+        self.assertEqual(len(a), len(b))
+        self.assertEqual(a[:395], b[:395])                                  # 1400日目より前の予測は、変わらない
+        self.assertNotEqual(a[-1], b[-1])
+
+    def test_walk_summary(self):
+        rows = [(0.55, True), (0.55, False), (0.50, True), (0.45, False), (0.45, False)]
+        w = B.head_walk_summary(rows)
+        self.assertEqual(w["n"], 5)
+        self.assertAlmostEqual(w["hit"], 4 / 5)          # 0.55→上(○)、0.55→上(×)、0.50→上(○)、0.45→下(○)、0.45→下(○)
+        self.assertEqual(w["lean_up"], {"n": 2, "up": 0.5})
+        self.assertEqual(w["flat"]["n"], 1)
+        self.assertEqual(w["lean_down"], {"n": 2, "up": 0.0})
+
+    def test_magnitude_by_hand(self):
+        c = [100.0 + 0.1 * i for i in range(200)]       # 毎日+0.1円、3日で+0.3円
+        m = B.magnitude(c, list(range(0, 150)))
+        self.assertAlmostEqual(m["next"]["median"], 0.1, places=3)
+        self.assertAlmostEqual(m["d3"]["median"], 0.3, places=3)
+        self.assertIsNone(B.magnitude(c, [1, 2, 3])["next"])      # 件数が少ないときは出さない
+
+    def test_headline_log_resolution(self):
+        d = [f"2026-02-{i:02d}" for i in range(1, 8)]
+        c = [100, 100, 101, 100, 100, 100, 100]
+        big = {"available": True, "tier": 0, "level": 0, "state": {"vol": "低", "zone": False},
+               "headline": {"dir": "U", "p_up": 0.53}}
+        n = lambda m: [None] * m  # noqa: E731
+        log = B.update_log([], d[:2], c[:2], n(2), n(2), big)                  # 2/2 の予想: 上
+        log = B.update_log(log, d[:3], c[:3], n(3), n(3), big)                 # 2/3 に 100→101 で上昇 → 的中
+        self.assertTrue(log[0]["hres"])
+        self.assertEqual(log[0]["hdiff"], 1.0)
+        big_d = dict(big, headline={"dir": "D", "p_up": 0.47})
+        log = B.update_log(log, d[:4], c[:4], n(4), n(4), big_d)               # 2/4 に 101→100 で下落 → 2/3 の「上」は外れ
+        self.assertFalse(log[1]["hres"])
+        self.assertEqual(log[2]["hd"], "D")
+        log = B.update_log(log, d[:5], c[:5], n(5), n(5), big)                 # 2/5 は横ばい → 「下」は的中扱い
+        self.assertTrue(log[2]["hres"])
+        r = B.record_head(log)
+        self.assertEqual((r["all"]["n"], r["all"]["hit"]), (3, 2))
+        self.assertEqual(r["all"]["always_up"], 1)
+
+class TwoDayAndLiveTests(unittest.TestCase):
+    def test_live_probability(self):
+        self.assertAlmostEqual(B.live_probability(0.49, 150.8, 150.0, 0.0, 0.6), 0.49)    # 時間が経っていなければ、統計のまま
+        a = B.live_probability(0.49, 150.3, 150.0, 0.5, 0.6)
+        b = B.live_probability(0.49, 150.6, 150.0, 0.5, 0.6)
+        self.assertTrue(0.49 < a < b < 1)                                                 # 上がっているほど、上で終わる確率が高い
+        self.assertGreater(B.live_probability(0.49, 150.5, 150.0, 0.9, 0.6), a)           # 残り時間が少ないほど、確定に近い
+        self.assertLessEqual(B.live_probability(0.5, 160.0, 150.0, 1.0, 0.6), 0.98)       # 100%にはしない
+        self.assertLess(B.live_probability(0.5, 140.0, 150.0, 1.0, 0.6), 0.5)
+        self.assertEqual(B.live_probability(0.47, 151.0, 150.0, 0.5, 0.0), 0.47)          # 値動きの大きさが分からなければ、統計のまま
+
+    def test_two_day_paths(self):
+        cnts = {1: {"U": [60, 40]}, 2: {}, 3: {}, 4: {}}
+        r = B.two_day(cnts, 0.5, ["D", "U"], 0.55)
+        self.assertAlmostEqual(sum(x["p"] for x in r["paths"]), 1.0, delta=0.001)
+        self.assertAlmostEqual(r["p_up"], 0.55 * r["given_up"] + 0.45 * r["given_down"], places=3)
+        self.assertGreater(r["given_up"], r["given_down"])     # 「上」の後に上が多い履歴を入れてあるので
+
+    def test_hl_offsets_and_block(self):
+        c = [100.0] * 60
+        h = [None] + [100.0 + 0.01 * i for i in range(1, 60)]     # 高値の差: 0.01〜0.59
+        l = [None] + [100.0 - 0.01 * i for i in range(1, 60)]
+        pr = B.hl_offsets(c, h, l, list(range(0, 59)), 1)
+        self.assertEqual(len(pr), 59)
+        self.assertAlmostEqual(pr[0][0], 0.01)
+        blk = B.hl_block(pr, 150.0)
+        self.assertAlmostEqual(blk["high"]["mid"], 150.0 + 0.30, delta=0.011)
+        self.assertTrue(blk["high"]["lo"] < blk["high"]["mid"] < blk["high"]["hi"])
+        self.assertLess(blk["low"]["lo"], blk["low"]["hi"])
+        self.assertIsNone(B.hl_block(pr[:10], 150.0))                       # 件数が少なければ出さない
+
+    def test_hl_block_with_live_extremes(self):
+        c0 = 150.0
+        pr = [(0.1 * k, -0.1 * k) for k in range(1, 61)]                    # 高値+0.1〜+6.0、安値-0.1〜-6.0
+        blk = B.hl_block(pr, c0, (c0 + 3.0, c0 - 0.5))                      # ここまでで、すでに+3.0円まで上がった
+        self.assertGreaterEqual(blk["high"]["lo"], c0 + 3.0 - 1e-9)         # 高値の予想は、ここまでの高値より下にならない
+        self.assertLessEqual(blk["low"]["hi"], c0 - 0.5 + 1e-9)
+        self.assertEqual(blk["n"], 31)                                      # +3.0以上の31件だけを条件にした
+
+    def test_hl_coverage_is_calibrated_for_stationary_data(self):
+        rnd = random.Random(9)
+        c = [100.0]
+        for _ in range(4000):
+            c.append(c[-1] + rnd.gauss(0, 0.5))
+        h = [None] + [max(c[i - 1], c[i]) + abs(rnd.gauss(0, 0.2)) for i in range(1, len(c))]
+        l = [None] + [min(c[i - 1], c[i]) - abs(rnd.gauss(0, 0.2)) for i in range(1, len(c))]
+        v5, _, zone = B.features(c)
+        valid = [i for i in range(len(c)) if v5[i] is not None and zone[i] is not None]
+        split = valid[int(len(valid) * 0.7)]
+        cuts = B.cuts_from(v5, valid[0], split)
+        idx = [i for i in valid if B.cell_of(i, v5, zone, cuts) is not None]
+        cov = B.hl_coverage(c, h, l, idx, v5, zone, cuts, split, 1)
+        self.assertIsNotNone(cov)
+        for k in ("high_in80", "low_in80"):
+            self.assertTrue(0.72 <= cov[k] <= 0.88, (k, cov[k]))
+        for k in ("high_above_mid", "low_below_mid"):
+            self.assertTrue(0.42 <= cov[k] <= 0.58, (k, cov[k]))
+
+    def test_live_usable(self):
+        import datetime as dt
+        now = dt.datetime(2026, 12, 14, 8, 0, tzinfo=dt.timezone.utc)
+        ok = {"ok": True, "date": "2026-12-14", "time": "2026-12-14T07:10:00Z", "price": 150}
+        self.assertEqual(B.live_usable(ok, "2026-12-11", now), ok)
+        self.assertIsNone(B.live_usable(ok, "2026-12-14", now))                              # すでに確定した日は使わない
+        self.assertIsNone(B.live_usable(dict(ok, time="2026-12-14T00:00:00Z"), "2026-12-11", now))   # 古すぎる
+        self.assertIsNone(B.live_usable({"ok": False}, "2026-12-11", now))
+        self.assertIsNone(B.live_usable(None, "2026-12-11", now))
+
+    def test_log_uses_stat_prediction_not_live(self):
+        d = [f"2026-03-{i:02d}" for i in range(1, 4)]
+        c = [100, 100, 101]
+        big = {"available": True, "tier": 0, "level": 0, "state": {"vol": "低", "zone": False},
+               "headline": {"dir": "U", "p_up": 0.9, "dir_stat": "D", "p_up_stat": 0.48}}
+        log = B.update_log([], d[:2], c[:2], [None] * 2, [None] * 2, big)
+        self.assertEqual((log[0]["hd"], log[0]["hp"]), ("D", 0.48))      # 記録は、現在値を使わない統計の予想
+
+
+class FetchLiveTests(unittest.TestCase):
+    def test_yahoo_live_parsing(self):
+        import datetime as dt
+        import json
+        import fetch
+        now = int(dt.datetime(2026, 12, 14, 6, 0, tzinfo=dt.timezone.utc).timestamp())
+        fake = {"chart": {"result": [{"meta": {"gmtoffset": 0, "regularMarketTime": now, "regularMarketPrice": 156.42,
+                                               "regularMarketDayHigh": 156.62, "regularMarketDayLow": 155.95},
+                                      "timestamp": [now - 86400, now - 7200],
+                                      "indicators": {"quote": [{"close": [156.1, 156.42], "high": [156.4, 156.62],
+                                                                "low": [155.8, 155.95]}]}}]}}
+        orig = fetch.http_get
+        fetch.http_get = lambda url, timeout=30, tries=2: json.dumps(fake)
+        try:
+            fetch._yahoo_one("x")
+            self.assertEqual(fetch.LIVE["price"], 156.42)
+            self.assertEqual(fetch.LIVE["date"], "2026-12-14")
+            self.assertAlmostEqual(fetch.LIVE["elapsed"], 0.25)
+            fake["chart"]["result"][0]["meta"]["regularMarketPrice"] = 999      # 異常値は捨てる
+            fetch._yahoo_one("x")
+            self.assertEqual(fetch.LIVE, {})
+        finally:
+            fetch.http_get = orig
+
+
+class YahooFallbackTests(unittest.TestCase):
+    def test_falls_back_to_dated_range_and_chunks(self):
+        import datetime as dt
+        import json
+        import fetch
+
+        def fake_json(t0, t1, step_days):
+            ts, cl = [], []
+            t = t0
+            while t < t1:
+                ts.append(t)
+                cl.append(110.0 + (t - t0) / 86400 % 7)
+                t += step_days * 86400
+            return json.dumps({"chart": {"result": [{"meta": {"gmtoffset": 0}, "timestamp": ts,
+                                                       "indicators": {"quote": [{"close": cl, "high": cl, "low": cl}]}}]}})
+        now = int(dt.datetime(2026, 12, 14, 6, 0, tzinfo=dt.timezone.utc).timestamp())
+        orig_get, orig_urls, orig_ch = fetch.http_get, fetch.yahoo_urls, fetch.yahoo_chunks
+        fetch.yahoo_urls = lambda n=None: orig_urls(now)
+        fetch.yahoo_chunks = lambda n=None: orig_ch(now)
+        try:
+            # 1) 日付指定が全期間の日足を返す場合は、それを使う
+            def get1(url, timeout=30, tries=2):
+                if "period1=1072915200&" in url:
+                    return fake_json(1072915200, now, 1)
+                return fake_json(now - 363 * 86400, now, 1)
+            fetch.http_get = get1
+            rows, _ = fetch.from_yahoo()
+            self.assertGreater(len(rows), 5000)
+            # 2) 全期間指定が粗い（363件）でも、4年ずつの分割取得で足りれば、結合して使う
+            def get2(url, timeout=30, tries=2):
+                import re
+                m = re.search(r"period1=(\d+)&period2=(\d+)", url)
+                if m and m.group(1) != "1072915200":
+                    return fake_json(int(m.group(1)), int(m.group(2)), 1)
+                return fake_json(now - 363 * 86400, now, 1)
+            fetch.http_get = get2
+            rows, name = fetch.from_yahoo()
+            self.assertGreater(len(rows), 5000)
+            self.assertIn("分割", name)
+            # 3) どれも足りなければ、いちばん多いものを返す（main が件数不足として扱う）
+            fetch.http_get = lambda url, timeout=30, tries=2: fake_json(now - 363 * 86400, now, 1)
+            rows, _ = fetch.from_yahoo()
+            self.assertLess(len(rows), 1000)
+        finally:
+            fetch.http_get, fetch.yahoo_urls, fetch.yahoo_chunks = orig_get, orig_urls, orig_ch
+
+
+def _hl_data(n=3200, seed=4):
+    rows = synth(n, seed)
+    c = [r[1] for r in rows]
+    d = [r[0] for r in rows]
+    h = [None] + [max(c[i - 1], c[i]) + 0.1 + 0.2 * abs(c[i] - c[i - 1]) for i in range(1, n)]
+    l = [None] + [min(c[i - 1], c[i]) - 0.1 - 0.2 * abs(c[i] - c[i - 1]) for i in range(1, n)]
+    return d, c, h, l
+
+
+class LearnTests(unittest.TestCase):
+    def test_solve_and_wquant(self):
+        x = LN.solve([[2.0, 1.0], [1.0, 3.0]], [5.0, 10.0])
+        self.assertAlmostEqual(x[0], 1.0)
+        self.assertAlmostEqual(x[1], 3.0)
+        self.assertIsNone(LN.solve([[1.0, 2.0], [2.0, 4.0]], [1.0, 2.0]))
+        self.assertEqual(LN.wquant([(1, 1), (2, 1), (3, 1), (4, 1)], (0.5,)), [2])
+        self.assertEqual(LN.wquant([(1, 1), (2, 1), (3, 8)], (0.5,)), [3])       # 重みの大きい値に寄る
+
+    def test_har_scale_no_lookahead_and_useful(self):
+        rnd = random.Random(2)
+        r, lv = [0.5], 0.5
+        for _ in range(1500):                                     # 値幅が、ゆっくり変わる系列
+            lv = 0.9 * lv + 0.1 * 0.5 + 0.05 * rnd.gauss(0, 1)
+            lv = max(lv, 0.05)
+            r.append(lv * abs(rnd.gauss(1, 0.3)) + 0.01)
+        s = LN.har_scale(r, None)
+        r2 = r[:900] + [x * 3 for x in r[900:]]                   # 900日目以降を書き換える
+        s2 = LN.har_scale(r2, None)
+        for i in range(900):
+            self.assertEqual(s[i], s2[i])
+        ok = [(s[i], r[i + 1]) for i in range(400, 1499)]
+        ms, mr = sum(a for a, _ in ok) / len(ok), sum(b for _, b in ok) / len(ok)
+        cov = sum((a - ms) * (b - mr) for a, b in ok)
+        self.assertGreater(cov, 0)                                 # 予想が高い日ほど、実際の値幅も大きい
+
+    def test_decay_adapts_to_regime_change(self):
+        rnd = random.Random(8)
+        s = []
+        for i in range(3000):
+            pu = (0.70 if i < 2400 else 0.30) if s[-2:] == ["U", "U"] else 0.5
+            s.append("U" if rnd.random() < pu else "D")
+        s = s + ["U", "U"]
+        _, p_eq, _ = LN.dir_run(s, None, 2900, B.ensemble, B.HEAD_K)
+        _, p_dc, _ = LN.dir_run(s, 315, 2900, B.ensemble, B.HEAD_K)
+        self.assertLess(p_dc, p_eq)                                # 直近重視のほうが、変化後の実態（上が出にくい）に寄る
+
+    def test_fit_lambda(self):
+        rnd = random.Random(3)
+        noise = [(0.5 + rnd.uniform(-0.05, 0.05), 0.5, 1.0 if rnd.random() < 0.5 else 0.0) for _ in range(40000)]
+        self.assertLess(LN.fit_lambda(noise), 0.3)                 # 当たっていない予想は、自信を下げる
+        good = []
+        for _ in range(4000):
+            p = 0.5 + rnd.uniform(-0.1, 0.1)
+            good.append((p, 0.5, 1.0 if rnd.random() < p else 0.0))
+        self.assertGreater(LN.fit_lambda(good), 0.6)               # 当たっている予想は、自信を保つ
+        self.assertLessEqual(LN.fit_lambda(good), 1.0)
+
+    def test_side_mults_widen_and_shrink(self):
+        rnd = random.Random(6)
+        def rows(spread):
+            out = []
+            for _ in range(300):
+                z = rnd.gauss(0, 1)
+                out.append({"hi": [99.0, 100.0, 101.0], "lo": [99.0, 100.0, 101.0],
+                            "H": 100.0 + spread * z, "L": 100.0 + spread * z})
+            return out
+        wide = LN.side_mults(rows(2.0))
+        self.assertGreater(wide["hi"][0], 1.2)                     # 実際のばらつきが大きいなら、広げる
+        narrow = LN.side_mults(rows(0.3))
+        self.assertLess(narrow["hi"][0], 0.9)                      # 小さいなら、狭める
+        self.assertEqual(LN.side_mults(rows(1.0)[:50])["hi"], (1.0, 1.0))   # 件数が少なければ、補正しない
+        app = LN.apply_mults([{"hi": [99.0, 100.0, 101.0], "lo": [99.0, 100.0, 101.0]}],
+                             {"hi": (2.0, 0.5), "lo": (1.0, 1.0)})[0]
+        self.assertEqual(app["hi"], [99.5, 100.0, 102.0])
+
+    def test_learn_direction_iid_gives_low_lambda(self):
+        rnd = random.Random(12)
+        s = ["U" if rnd.random() < 0.5 else "D" for _ in range(4000)]
+        r = LN.learn_direction(s, B.ensemble, B.HEAD_K, 0.5)
+        self.assertLessEqual(r["lambda"], 0.35)
+        self.assertLess(abs(r["p_new"] - 0.5), 0.05)
+
+    def test_learn_range_structure_and_adoption_rule(self):
+        d, c, h, l = _hl_data()
+        v5, _, zone = B.features(c)
+        valid = [i for i in range(len(c)) if v5[i] is not None and zone[i] is not None]
+        split = valid[int(len(valid) * 0.7)]
+        cuts = B.cuts_from(v5, valid[0], split)
+        r = LN.learn_range(c, h, l, lambda i: B.cell_of(i, v5, zone, cuts))
+        self.assertIn(r["half_life"], LN.HALF_LIVES)
+        self.assertEqual(r["adopted"], r["loss_new"] < r["loss_old"] * 0.999)       # 採用ルール
+        for hh in (1, 2):
+            f = r["finals"][hh]
+            self.assertTrue(f["hi"][0] <= f["hi"][1] <= f["hi"][2])
+            self.assertTrue(f["lo"][0] <= f["lo"][1] <= f["lo"][2])
+            self.assertTrue(f["hi"][1] > closes_last(c) - 5)
+        for key in ("high", "low"):
+            self.assertTrue(0.6 < r["cov_after"][key] < 0.95)       # 補正後の範囲は、8割の前後に収まる
+
+    def test_headline_has_learning_report(self):
+        d, c, h, l = _hl_data(3000, 6)
+        big = B.analyze_big(d, c, h, l, 0, [], None)
+        lr = big["headline"]["learn"]
+        self.assertIn("dir", lr)
+        self.assertIn("range", lr)
+        self.assertNotIn("dir_error", lr)
+        self.assertNotIn("range_error", lr)
+        hl = big["headline"]["hl1"]
+        self.assertTrue(hl["high"]["lo"] <= hl["high"]["mid"] <= hl["high"]["hi"])
+
+    def test_hl_log_and_record(self):
+        d = [f"2026-04-{i:02d}" for i in range(1, 6)]
+        c = [100, 100, 100, 100, 100]
+        h = [100.5, 100.8, 100.4, 100.6, 100.5]
+        l = [99.5, 99.7, 99.6, 99.4, 99.5]
+        big = {"available": True, "tier": 0, "level": 0, "state": {"vol": "低", "zone": False},
+               "headline": {"dir_stat": "U", "p_up_stat": 0.5,
+                            "hl1_stat": {"high": {"lo": 100.2, "mid": 100.5, "hi": 100.9},
+                                         "low": {"lo": 99.1, "mid": 99.5, "hi": 99.8}}}}
+        log = B.update_log([], d[:1], c[:1], h[:1], l[:1], big)
+        log = B.update_log(log, d[:2], c[:2], h[:2], l[:2], big)
+        self.assertEqual(log[0]["hlr"], {"H": 100.8, "L": 99.7})
+        r = B.record_hl(log)["all"]
+        self.assertEqual(r["n"], 1)
+        self.assertEqual((r["high_in"], r["low_in"]), (1, 1))      # 100.8 は 100.2〜100.9 に入り、99.7 は 99.1〜99.8 に入る
+        self.assertAlmostEqual(r["high_err"], 0.3)
+
+
+def closes_last(c):
+    return c[-1]
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
