@@ -1,0 +1,76 @@
+name: update
+
+on:
+  schedule:
+    # 月〜金は毎時5分（日本時間では毎時5分）、土曜の朝に、金曜の確定分を反映する
+    - cron: "5 * * * 1-5"
+    - cron: "5 0 * * 6"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: テスト
+        run: |
+          python -I test_analyze.py
+          python -I test_big.py
+
+      - name: データ取得
+        run: python fetch.py
+
+      - name: データ取得（ユーロ円・ポンド円。失敗しても続行）
+        run: |
+          python fetch.py --pair eurjpy || true
+          python fetch.py --pair gbpjpy || true
+
+      - name: 財務大臣の発言を取得（失敗しても続行）
+        run: python statements.py || true
+
+      - name: 分析と予測の記録
+        run: python analyze.py
+
+      - name: 分析と予測の記録（ユーロ円・ポンド円。失敗しても続行）
+        run: |
+          python analyze.py --data eurjpy.csv --source source_eurjpy.txt --pred predictions_eurjpy.json --out data_eurjpy.json --big-log bigmoves_eurjpy.json --live live_eurjpy.json || true
+          python analyze.py --data gbpjpy.csv --source source_gbpjpy.txt --pred predictions_gbpjpy.json --out data_gbpjpy.json --big-log bigmoves_gbpjpy.json --live live_gbpjpy.json || true
+
+      - name: 変更を保存
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add usdjpy.csv source.txt live.json predictions.json bigmoves.json data.json statements.json
+          [ -f hourly_usdjpy.json ] && git add hourly_usdjpy.json || true
+          [ -f eurjpy.csv ] && git add eurjpy.csv || true
+          [ -f source_eurjpy.txt ] && git add source_eurjpy.txt || true
+          [ -f live_eurjpy.json ] && git add live_eurjpy.json || true
+          [ -f predictions_eurjpy.json ] && git add predictions_eurjpy.json || true
+          [ -f bigmoves_eurjpy.json ] && git add bigmoves_eurjpy.json || true
+          [ -f data_eurjpy.json ] && git add data_eurjpy.json || true
+          [ -f hourly_eurjpy.json ] && git add hourly_eurjpy.json || true
+          [ -f gbpjpy.csv ] && git add gbpjpy.csv || true
+          [ -f source_gbpjpy.txt ] && git add source_gbpjpy.txt || true
+          [ -f live_gbpjpy.json ] && git add live_gbpjpy.json || true
+          [ -f predictions_gbpjpy.json ] && git add predictions_gbpjpy.json || true
+          [ -f bigmoves_gbpjpy.json ] && git add bigmoves_gbpjpy.json || true
+          [ -f data_gbpjpy.json ] && git add data_gbpjpy.json || true
+          [ -f hourly_gbpjpy.json ] && git add hourly_gbpjpy.json || true
+          if git diff --cached --quiet; then
+            echo "変更なし"
+          else
+            git commit -m "データ更新 $(date -u +%Y-%m-%d)"
+            git push
+          fi
