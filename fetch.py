@@ -30,15 +30,15 @@ LIVE = {}      # Yahooから取れた「いまの値」（進行中の日足）�
 PAIRS = {
     "usdjpy": {"label": "ドル円",  "yahoo": "JPY=X",    "stooq": "usdjpy", "fred": "DEXJPUS",
                "csv": "usdjpy.csv", "src": "source.txt",        "live": "live.json",
-               "hourly": "hourly_usdjpy.json",
+               "hourly": "hourly_usdjpy.json", "bars": "bars1h_usdjpy.json",
                "max_range": 15.0, "neighbor_check": True},
     "eurjpy": {"label": "ユーロ円", "yahoo": "EURJPY=X", "stooq": "eurjpy", "fred": None,
                "csv": "eurjpy.csv", "src": "source_eurjpy.txt", "live": "live_eurjpy.json",
-               "hourly": "hourly_eurjpy.json",
+               "hourly": "hourly_eurjpy.json", "bars": "bars1h_eurjpy.json",
                "max_range": 20.0, "neighbor_check": True},
     "gbpjpy": {"label": "ポンド円", "yahoo": "GBPJPY=X", "stooq": "gbpjpy", "fred": None,
                "csv": "gbpjpy.csv", "src": "source_gbpjpy.txt", "live": "live_gbpjpy.json",
-               "hourly": "hourly_gbpjpy.json",
+               "hourly": "hourly_gbpjpy.json", "bars": "bars1h_gbpjpy.json",
                "max_range": 30.0, "neighbor_check": True},
 }
 
@@ -262,10 +262,58 @@ def hourly_days(data, today):
     return out
 
 
-def from_yahoo_hourly(pair, today):
+def _ny_tz():
+    if ZoneInfo is not None:
+        try:
+            return ZoneInfo("America/New_York")
+        except Exception:  # noqa: BLE001
+            pass
+    return dt.timezone(dt.timedelta(hours=-5))
+
+
+def hourly_bars(data, now_ts, max_range):
+    """Yahooの1時間足から、確定したバーだけを [時刻(UTC秒), 始値, 高値, 安値, 終値] で返す。
+    週末（金曜NY17時〜日曜NY17時）、進行中のバー、ありえない値は除く。"""
+    ts = data.get("timestamp") or []
+    q = data["indicators"]["quote"][0]
+    n = len(ts)
+    op, hi, lo, cl = (q.get(k) or [None] * n for k in ("open", "high", "low", "close"))
+    tz_ny = _ny_tz()
+    out = []
+    for t, o, h, l, c in zip(ts, op, hi, lo, cl):
+        if None in (t, o, h, l, c) or t + 3600 > now_ts:
+            continue
+        o, h, l, c = float(o), float(h), float(l), float(c)
+        if not (50 < l <= min(o, c) + 1e-9 and max(o, c) <= h + 1e-9 < 300) or h - l > max_range / 3:
+            continue
+        ny = dt.datetime.fromtimestamp(t, tz_ny)
+        wd = ny.weekday()
+        if (wd == 4 and ny.hour >= 17) or wd == 5 or (wd == 6 and ny.hour < 17):
+            continue
+        out.append([int(t) - int(t) % 3600, round(o, 4), round(h, 4), round(l, 4), round(c, 4)])
+    return out
+
+
+def merge_bars(saved, fresh):
+    """保存済みの1時間足に、新しく取れた分を足す（同じ時刻は新しいほうで上書き）。"""
+    by_t = {int(b[0]): b for b in saved if isinstance(b, list) and len(b) == 5}
+    for b in fresh:
+        by_t[int(b[0])] = b
+    return [by_t[t] for t in sorted(by_t)]
+
+
+def save_bars(path, bars):
+    """1行に1本ずつ書く（毎時の更新で、差分が小さくなるように）。"""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("[\n" + ",\n".join(json.dumps(b, separators=(",", ":")) for b in bars) + "\n]\n")
+
+
+def from_yahoo_hourly(pair, today, now_ts=None):
+    """(ロンドンの1日ごとの日足, 確定した1時間足の一覧) を返す。"""
     url = YAHOO_HOURLY.format(yahoo=PAIRS[pair]["yahoo"])
-    d = json.loads(http_get(url))
-    return hourly_days(d["chart"]["result"][0], today)
+    res = json.loads(http_get(url))["chart"]["result"][0]
+    now_ts = now_ts if now_ts is not None else dt.datetime.now(dt.timezone.utc).timestamp()
+    return hourly_days(res, today), hourly_bars(res, now_ts, PAIRS[pair]["max_range"])
 
 
 def from_stooq(pair="usdjpy"):
@@ -388,8 +436,18 @@ def main():
                     except Exception:  # noqa: BLE001
                         saved = {}
                 try:
-                    fresh = from_yahoo_hourly(pair, today)
+                    fresh, bars = from_yahoo_hourly(pair, today)
                     saved.update(fresh)
+                    bars_path = os.path.join(ROOT, cfg["bars"])
+                    old = []
+                    if os.path.exists(bars_path):
+                        try:
+                            with open(bars_path, encoding="utf-8") as f:
+                                old = json.load(f)
+                        except Exception:  # noqa: BLE001
+                            old = []
+                    if bars:
+                        save_bars(bars_path, merge_bars(old if isinstance(old, list) else [], bars))
                     os.makedirs(os.path.dirname(hourly_path), exist_ok=True)
                     with open(hourly_path, "w", encoding="utf-8") as f:
                         json.dump(saved, f, sort_keys=True, separators=(",", ":"))

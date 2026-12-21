@@ -116,6 +116,10 @@ details.more[open]>summary{margin-bottom:12px}
 .chk .ic{flex:0 0 20px;text-align:center;font-weight:800}
 .chk .ok .ic{color:var(--edge)} .chk .ng .ic{color:#c62828} .chk .warn .ic{color:var(--short)} .chk .info .ic{color:var(--sub)}
 .size{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-size:13.5px;margin:8px 0 0}
+.hbar{position:relative;height:10px;min-width:40px;background:var(--track);border-radius:5px}
+.hbar i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:5px;opacity:.75}
+tr.now td{background:var(--chancebg);font-weight:700}
+.tm td,.tm th{padding:4px 3px;font-size:12.5px}
 .size input{width:110px;font:inherit;padding:4px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text)}
 .tier.t0 .name,.tier.t1 .name{font-size:17px}
 </style>
@@ -129,6 +133,7 @@ details.more[open]>summary{margin-bottom:12px}
 
   <div id="head"></div>
   <div id="entry"></div>
+  <div id="timing"></div>
   <div id="big"></div>
   <details class="more"><summary>くわしく見る（発言・検証・実績・全パターン）</summary>
   <div class="card" id="stmt"></div>
@@ -480,6 +485,41 @@ function renderEntry(){
   };
 }
 
+function renderTiming(){
+  const T = D.big && D.big.timing, el = $("timing");
+  if (!T){ el.innerHTML = ""; return; }
+  if (!T.available){ el.innerHTML = `<div class="card"><h2>時間帯（1時間足）</h2><div class="note">${T.reason || "分析できません"}</div></div>`; return; }
+  const P = T.profile, ex = T.extreme, A = T.advice;
+  const mx = Math.max(...P.filter(p => p.n).map(p => p.rng));
+  const hh = (h) => `${h}時台`;
+  const cur = P[T.now_h];
+  const nowTxt = cur && cur.n ? `いまは <b>${hh(T.now_h)}</b>（値幅はふだんの約${cur.ratio}倍）${T.now_danger ? "。<b>荒れやすい時間帯です</b>" : ""}` : "";
+  const habits = (A.habits || []).length ? A.habits.map(x => `${hh(x.h)}は${x.lean==="U"?"上がり":"下がり"}やすい（1時間の平均 ${sp(x.ret)}pip）`).join("、") : "検証で再現した時間帯の癖はありません";
+  const rows = P.map(p => !p.n ? "" : `<tr class="${p.h===T.now_h?"now":""}" title="${hh(p.h)}：平均値幅 ${p.rng}pip、上がった割合 ${pct(p.up,0)}、安値がついた日 ${pct(ex.low[p.h],0)}、高値がついた日 ${pct(ex.high[p.h],0)}">
+      <td>${p.h}時${A.danger.includes(p.h)?" !":""}</td>
+      <td style="width:38%"><div class="hbar" role="img" aria-label="平均値幅 ${p.rng}pip"><i style="width:${(p.rng/mx*100).toFixed(1)}%"></i></div></td>
+      <td class="mono">${p.rng.toFixed(1)}</td><td class="mono">${pct(p.up,0)}${p.edge==="edge"?"✓":""}</td>
+      <td class="mono">${pct(ex.low[p.h],0)}</td><td class="mono">${pct(ex.high[p.h],0)}</td></tr>`).join("");
+  const sd = T.side;
+  const st0 = (T.entry.start_hours || [9])[0];
+  const er = sd ? T.entry[sd].filter(r => r.n).sort((a, b) => (a.h - st0 + 24) % 24 - (b.h - st0 + 24) % 24).map(r => `<tr class="${r.h===A.best?"sel":""}"><td>${hh(r.h)}</td><td class="mono">${r.n}</td><td class="mono">${pct(r.win,0)}</td><td class="mono">${sp(r.avg)}</td><td>${r.edge==="edge"?"✓ 再現":"偶然の範囲"}</td></tr>`).join("") : "";
+  el.innerHTML = `
+    <div class="card">
+      <h2>時間帯（1時間足・日本時間）</h2>
+      ${nowTxt ? `<div class="livebar">${nowTxt}</div>` : ""}
+      <div class="row" style="margin-top:4px;font-size:14px">${A.text}</div>
+      <div class="note">荒れやすい時間：${A.danger.map(hh).join("・")}（指標の発表や、仲値・ロンドンの始まりなど）。この時間の直前・直後の新規は、スプレッドが広がりやすいので避けます。</div>
+      <div class="note">時間帯の癖：${habits}。</div>
+      <details style="margin-top:8px"><summary>時間帯ごとの動き（${T.n_days}日分）</summary>
+        <table class="tm" style="margin-top:6px"><tr><th>時</th><th style="text-align:left">平均の値幅</th><th>pip</th><th>上がる</th><th>安値</th><th>高値</th></tr>${rows}</table>
+        <div class="note">「上がる」はその1時間で上がった割合（✓は、前半で見つけた偏りが後半でも再現した時間帯）。「安値」「高値」は、その日の安値・高値がその時間についた日の割合です。1日の始まりと終わりの時間に安値・高値が多いのは、値動きがでたらめでも起きる性質です。「!」は荒れやすい時間です。期間：${T.first}〜${T.last}（前半・後半の境目 ${T.split}）。</div>
+        ${er ? `<p class="q" style="margin-top:12px">何時台に${sd==="U"?"買って":"売って"}、その日の終値まで持ったか（コスト ${T.cost_pips}pip込み）</p>
+        <table class="tm"><tr><th>入った時間</th><th>回数</th><th>勝率</th><th>平均pip</th><th>検証</th></tr>${er}</table>
+        <div class="note">「✓ 再現」は、前半でプラスだった時間帯が、後半でもプラスだったものだけです（24の時間帯を試したぶん、基準を厳しくしています）。表は1日の始まり（${st0}時台）からの順です。遅い時間ほど、終値までの時間が短いので、損益は小さくなります。</div>` : ""}
+      </details>
+    </div>`;
+}
+
 const TIERS = ["通常", "注意", "警戒", "ビッグチャンス"];
 const LVTXT = ["言及なし", "言及あり", "注視", "強い警戒", "最大級の警戒"];
 
@@ -539,6 +579,7 @@ function init(data){
   }
   renderHead();
   renderEntry();
+  renderTiming();
   renderBig();
   renderStmt();
   render();

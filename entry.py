@@ -345,6 +345,26 @@ def build(dates, closes, highs, lows, big, stmt_level, pair="usdjpy", live=None)
             "min_trades": MIN_TRADES, "log_row": log_row}
 
 
+def add_timing(en, tm, live):
+    """時間帯（1時間足）の分析を、チェック項目に足す（指標の欄の前に入れる）。"""
+    if not en or not en.get("available") or not tm:
+        return en
+    rows = []
+    if not tm.get("available"):
+        rows.append(["info", "時間帯：" + tm.get("reason", "1時間足の分析ができません。")])
+    else:
+        adv = tm["advice"]
+        if en.get("side"):
+            rows.append(["ok" if adv.get("best") is not None else "info", "時間帯：" + adv["text"]])
+        if live and tm.get("now_danger"):
+            rows.append(["warn", f"いまは荒れやすい時間帯です（日本時間 {tm['now_h']}時台、ふだんの約{tm['now_ratio']}倍の値幅）。"
+                                 "新規は、この時間が過ぎて落ち着いてからにします。"])
+    checks = en["checks"]
+    at = len(checks) - 1 if checks and checks[-1][0] == "info" and checks[-1][1].startswith("指標") else len(checks)
+    en["checks"] = checks[:at] + rows + checks[at:]
+    return en
+
+
 # ---------------------------------------------------------------- 記録（毎日の判断と答え合わせ）
 def resolve_log(log, dates, closes, highs, lows, cost):
     pos = {d: i for i, d in enumerate(dates)}
