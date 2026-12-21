@@ -424,6 +424,15 @@ def analyze(dates, closes, log, source, is_sample, big=None):
     }
 
 
+def pair_of(path):
+    """データのファイル名から通貨ペアを判断する（eurjpy.csv → eurjpy）。分からなければドル円。"""
+    name = os.path.basename(path).lower()
+    for p in ("eurjpy", "gbpjpy"):
+        if name.startswith(p):
+            return p
+    return "usdjpy"
+
+
 def main():
     root = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser()
@@ -434,6 +443,7 @@ def main():
     ap.add_argument("--stmt", default=os.path.join(root, "statements.json"))
     ap.add_argument("--big-log", default=os.path.join(root, "bigmoves.json"))
     ap.add_argument("--live", default=os.path.join(root, "live.json"))
+    ap.add_argument("--pair", default=None, help="usdjpy / eurjpy / gbpjpy（省略時はデータのファイル名から判断）")
     ap.add_argument("--no-log", action="store_true", help="予測の記録を更新しない")
     a = ap.parse_args()
 
@@ -473,14 +483,25 @@ def main():
         except ValueError:
             live = None
     big = bigmove.analyze_big(dates, closes, highs, lows, stmt["level"], blog, live)
+    import entry  # noqa: E402
+    pair = a.pair or pair_of(a.data)
+    if big.get("available"):
+        try:
+            big["entry"] = entry.build(dates, closes, highs, lows, big, stmt["level"], pair,
+                                       bigmove.live_usable(live, dates[-1], dt.datetime.now(dt.timezone.utc)))
+        except Exception as e:  # noqa: BLE001  エントリー判断に失敗しても、ほかの表示は続ける
+            big["entry"] = {"available": False, "reason": "エントリー判断の計算に失敗しました（" + str(e)[:120] + "）"}
     if not a.no_log:
         blog = bigmove.update_log(blog, dates, closes, highs, lows, big)
+        blog = entry.resolve_log(blog, dates, closes, highs, lows, entry.COSTS.get(pair, entry.COSTS["usdjpy"]))
         with open(a.big_log, "w", encoding="utf-8") as f:
             json.dump(blog, f, ensure_ascii=False, separators=(",", ":"))
         if big.get("available"):
             big["record"] = bigmove.record_summary(blog, big["base"])
             big["headline"]["record"] = bigmove.record_head(blog)
             big["headline"]["record_hl"] = bigmove.record_hl(blog)
+            if (big.get("entry") or {}).get("available"):
+                big["entry"]["record"] = entry.record(blog)
     big["stmt"] = stmt
     result = analyze(dates, closes, log, source, is_sample, big)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)

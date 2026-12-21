@@ -88,6 +88,16 @@ def cell_of(i, v5, zone, cuts):
     return (vc, bool(zone[i]))
 
 
+def cell_fn(closes):
+    """日の番号 i → 状態（ボラ3段階 × 高値圏）。analyze_big と同じ区切り方。データ不足なら常に None。"""
+    v5, _, zone = features(closes)
+    valid = [i for i in range(len(closes)) if v5[i] is not None and zone[i] is not None]
+    if len(valid) < 500:
+        return lambda i: None
+    cuts = cuts_from(v5, valid[0], valid[int(len(valid) * 0.7)])
+    return lambda i: cell_of(i, v5, zone, cuts)
+
+
 def cell_name(cell):
     return f"ボラ{VOLS[cell[0]]}・{'高値圏' if cell[1] else '高値圏でない'}"
 
@@ -221,6 +231,9 @@ def update_log(log, dates, closes, highs, lows, big):
                "vol": big["state"]["vol"], "zone": big["state"]["zone"],
                "hd": (big.get("headline") or {}).get("dir_stat") or (big.get("headline") or {}).get("dir"),
                "hp": (big.get("headline") or {}).get("p_up_stat") or (big.get("headline") or {}).get("p_up")}
+        en = (big.get("entry") or {}).get("log_row")
+        if en:
+            row["en"] = en
         hs = (big.get("headline") or {}).get("hl1_stat")
         if hs:
             row["hl"] = {"h": [hs["high"]["lo"], hs["high"]["mid"], hs["high"]["hi"]],

@@ -28,6 +28,7 @@ jobs:
         run: |
           python -I test_analyze.py
           python -I test_big.py
+          python -I test_entry.py
 
       - name: データ取得
         run: python fetch.py
