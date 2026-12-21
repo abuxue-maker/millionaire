@@ -5,6 +5,7 @@
 - 作業用のブランチ（`claude/...`）への push は、確認なしでよい。
 - `main` を入れ替えたら、必ず次のリンクを渡す。
   - Pages の設定: https://github.com/abuxue-maker/millionaire/settings/pages
+  - サイト本体: https://abuxue-maker.github.io/millionaire/
   - 自動更新の実行履歴: https://github.com/abuxue-maker/millionaire/actions
 
 ## メモ
