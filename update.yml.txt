@@ -29,6 +29,7 @@ jobs:
           python -I test_analyze.py
           python -I test_big.py
           python -I test_entry.py
+          python -I test_timing.py
 
       - name: データ取得
         run: python fetch.py
@@ -55,6 +56,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add usdjpy.csv source.txt live.json predictions.json bigmoves.json data.json statements.json
           [ -f hourly_usdjpy.json ] && git add hourly_usdjpy.json || true
+          [ -f bars1h_usdjpy.json ] && git add bars1h_usdjpy.json || true
+          [ -f bars1h_eurjpy.json ] && git add bars1h_eurjpy.json || true
+          [ -f bars1h_gbpjpy.json ] && git add bars1h_gbpjpy.json || true
           [ -f eurjpy.csv ] && git add eurjpy.csv || true
           [ -f source_eurjpy.txt ] && git add source_eurjpy.txt || true
           [ -f live_eurjpy.json ] && git add live_eurjpy.json || true
