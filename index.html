@@ -501,21 +501,21 @@ function renderTiming(){
       <td class="mono">${p.rng.toFixed(1)}</td><td class="mono">${pct(p.up,0)}${p.edge==="edge"?"✓":""}</td>
       <td class="mono">${pct(ex.low[p.h],0)}</td><td class="mono">${pct(ex.high[p.h],0)}</td></tr>`).join("");
   const sd = T.side;
-  const st0 = (T.entry.start_hours || [9])[0];
+  const st0 = T.start_now !== undefined ? T.start_now : (T.entry.start_hours || [9])[0];
   const er = sd ? T.entry[sd].filter(r => r.n).sort((a, b) => (a.h - st0 + 24) % 24 - (b.h - st0 + 24) % 24).map(r => `<tr class="${r.h===A.best?"sel":""}"><td>${hh(r.h)}</td><td class="mono">${r.n}</td><td class="mono">${pct(r.win,0)}</td><td class="mono">${sp(r.avg)}</td><td>${r.edge==="edge"?"✓ 再現":"偶然の範囲"}</td></tr>`).join("") : "";
   el.innerHTML = `
     <div class="card">
       <h2>時間帯（1時間足・日本時間）</h2>
       ${nowTxt ? `<div class="livebar">${nowTxt}</div>` : ""}
       <div class="row" style="margin-top:4px;font-size:14px">${A.text}</div>
-      <div class="note">荒れやすい時間：${A.danger.map(hh).join("・")}（指標の発表や、仲値・ロンドンの始まりなど）。この時間の直前・直後の新規は、スプレッドが広がりやすいので避けます。</div>
+      <div class="note">荒れやすい時間：${A.danger.map(hh).join("・")}（平均の値幅が大きい順）。値動きが急になりやすく、スプレッドも広がりやすいので、この時間の直前・直後の新規は避けます。</div>
       <div class="note">時間帯の癖：${habits}。</div>
       <details style="margin-top:8px"><summary>時間帯ごとの動き（${T.n_days}日分）</summary>
         <table class="tm" style="margin-top:6px"><tr><th>時</th><th style="text-align:left">平均の値幅</th><th>pip</th><th>上がる</th><th>安値</th><th>高値</th></tr>${rows}</table>
         <div class="note">「上がる」はその1時間で上がった割合（✓は、前半で見つけた偏りが後半でも再現した時間帯）。「安値」「高値」は、その日の安値・高値がその時間についた日の割合です。1日の始まりと終わりの時間に安値・高値が多いのは、値動きがでたらめでも起きる性質です。「!」は荒れやすい時間です。期間：${T.first}〜${T.last}（前半・後半の境目 ${T.split}）。</div>
         ${er ? `<p class="q" style="margin-top:12px">何時台に${sd==="U"?"買って":"売って"}、その日の終値まで持ったか（コスト ${T.cost_pips}pip込み）</p>
         <table class="tm"><tr><th>入った時間</th><th>回数</th><th>勝率</th><th>平均pip</th><th>検証</th></tr>${er}</table>
-        <div class="note">「✓ 再現」は、前半でプラスだった時間帯が、後半でもプラスだったものだけです（24の時間帯を試したぶん、基準を厳しくしています）。表は1日の始まり（${st0}時台）からの順です。遅い時間ほど、終値までの時間が短いので、損益は小さくなります。</div>` : ""}
+        <div class="note">「✓ 再現」は、前半でプラスだった時間帯が、後半でもプラスだったものだけです（24の時間帯を試したぶん、基準を厳しくしています）。表は、いまの季節の1日の始まり（${st0}時台）からの順です。遅い時間ほど、終値までの時間が短いので、損益は小さくなります。</div>` : ""}
       </details>
     </div>`;
 }

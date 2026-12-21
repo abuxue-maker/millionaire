@@ -215,8 +215,10 @@ def analyze_timing(bars, side=None, method=None, cost=0.003, now=None):
     adv = advice(side, prof, ent, ext, method)
     now = now or dt.datetime.now(dt.timezone.utc)
     now_h = (now.hour + 9) % 24
+    off = now.astimezone(_london()).utcoffset() or dt.timedelta(0)
+    start_now = (9 - int(off.total_seconds() // 3600)) % 24      # いまの季節の、1日の始まり（日本時間）
     cur = prof[now_h] if prof[now_h].get("n") else None
     return {"available": True, "n_days": len(days), "first": days[0][0], "last": days[-1][0], "split": split_d,
             "profile": prof, "entry": ent, "extreme": ext, "advice": adv, "side": side, "method": method,
-            "now_h": now_h, "now_danger": now_h in adv["danger"], "now_ratio": cur["ratio"] if cur else None,
+            "now_h": now_h, "start_now": start_now, "now_danger": now_h in adv["danger"], "now_ratio": cur["ratio"] if cur else None,
             "cost_pips": pip(cost)}

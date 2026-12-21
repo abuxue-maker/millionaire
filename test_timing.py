@@ -42,6 +42,13 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(TM.jst_hour(t), 9)
         self.assertEqual(TM.jst_hour(t + 15 * 3600), 0)
 
+    def test_start_hour_follows_season(self):
+        bars = synth_bars(days=200)
+        win = TM.analyze_timing(bars, None, None, now=dt.datetime(2026, 12, 21, 12, tzinfo=dt.timezone.utc))
+        summ = TM.analyze_timing(bars, None, None, now=dt.datetime(2026, 7, 21, 12, tzinfo=dt.timezone.utc))
+        self.assertEqual((win["start_now"], summ["start_now"]), (9, 8))
+        self.assertEqual(win["now_h"], 21)
+
     def test_short_history_is_not_analyzed(self):
         r = TM.analyze_timing(synth_bars(days=60), "U", "market")
         self.assertFalse(r["available"])
