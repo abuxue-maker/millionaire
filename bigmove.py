@@ -242,6 +242,8 @@ def update_log(log, dates, closes, highs, lows, big):
             row.update({"A": None, "B": None, "C": None})
             log.append(row)
         elif cur.get("A") is None:       # 結果が出る前なら、新しい発言を反映して更新してよい
+            if cur.get("en"):
+                row.pop("en", None)
             cur.update(row)
     return log
 

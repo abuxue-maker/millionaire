@@ -28,7 +28,9 @@ MAX_NEW = 12           # 1回の実行で取得する会見数の上限
 
 LEVEL_LABEL = {0: "言及なし", 1: "言及あり", 2: "注視", 3: "強い警戒", 4: "最大級の警戒"}
 
-FX_WORDS = re.compile(r"為替|円安|円高|介入|ドル|通貨|レート")
+FX_WORDS = re.compile(r"為替|円安|円高|介入|(?<![ァ-ヶー])(?:ドル|レート)|(?<!デジタル)(?<!暗号)通貨")
+# 介入の実施を否定する表現（「介入を行った事実はございません」など）
+DENY_ACT = re.compile(r"^[^、。]{0,16}(?:ない|ません|なかっ|せず|おらず)")
 # 警戒度ごとの辞書（上のレベルから順に判定し、最大値を採る）
 RULES = [
     (4, "断固たる措置", re.compile(r"断固(たる|として)")),
@@ -113,7 +115,11 @@ def score(sentences):
             continue
         cap = 1 if NO_COMMENT.search(s) else 4
         for lv, name, rx in RULES:
-            if rx.search(s):
+            if name == "介入の実施":
+                matched = any(not DENY_ACT.search(s[m.end():]) for m in rx.finditer(s))
+            else:
+                matched = bool(rx.search(s))
+            if matched:
                 lv = min(lv, cap)
                 if lv > 0:
                     level = max(level, lv)

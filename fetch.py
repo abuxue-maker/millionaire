@@ -134,6 +134,12 @@ def local_day(t, tzname="Europe/London", off=0):
     return dt.datetime.fromtimestamp(t + off, dt.timezone.utc).date()
 
 
+def london_today(now=None):
+    """ロンドンの暦での「今日」（ISO文字列）。日足の区切りと合わせる。"""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    return local_day(now.timestamp()).isoformat()
+
+
 TIMING_WIN = 60     # 終値の時刻の判定に使う、前後の日数
 
 
@@ -351,7 +357,7 @@ FLAT_MAX = 0.05     # 円。高値−安値がこれ未満の日は、休場日�
 
 
 def clean(rows, today=None, max_range=15.0, neighbor_check=False):
-    today = today or dt.datetime.now(dt.timezone.utc).date().isoformat()
+    today = today or london_today()
     # 当日分は未確定なので除く。週末の日付と、異常値も除く。
     out = {}
     for d, row in rows.items():
@@ -424,7 +430,7 @@ def main():
     for fn in sources:
         try:
             rows, name = fn(pair=pair)
-            today = dt.datetime.now(dt.timezone.utc).date().isoformat()
+            today = london_today()
             if fn is from_yahoo:
                 saved = {}
                 if os.path.exists(hourly_path):

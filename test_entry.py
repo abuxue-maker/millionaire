@@ -42,6 +42,29 @@ class TradeTests(unittest.TestCase):
         self.assertIsNone(E.side_of(0.51))
         self.assertIsNone(E.side_of(None))
 
+    def test_hourly_result(self):
+        # 買い・成行: 前日終値ではなく最初の始値で入る
+        bars_u = [(0, 100.2, 100.6, 100.1, 100.5)]
+        self.assertAlmostEqual(E.hourly_result("U", "market", (100.0, 99.5, 100.5, None), bars_u, COST), 0.3 - COST)
+        # 買い・成行: 始値が損切り以下なら None
+        self.assertIsNone(E.hourly_result("U", "market", (100.0, 99.5, 100.5, None), [(0, 99.5, 100.0, 99.4, 99.8)], COST))
+        self.assertIsNone(E.hourly_result("U", "market", (100.0, 99.5, 100.5, None), [(0, 99.4, 100.0, 99.3, 99.8)], COST))
+        # 買い・成行: 始値が利確以上なら None
+        self.assertIsNone(E.hourly_result("U", "market", (100.0, 99.5, 100.5, 100.4), [(0, 100.4, 100.6, 100.2, 100.5)], COST))
+        self.assertIsNone(E.hourly_result("U", "market", (100.0, 99.5, 100.5, 100.4), [(0, 100.5, 100.6, 100.2, 100.5)], COST))
+        # 売り・成行: 最初の始値で入る
+        bars_d = [(0, 99.8, 99.9, 99.4, 99.5)]
+        self.assertAlmostEqual(E.hourly_result("D", "market", (100.0, 100.5, 99.5, None), bars_d, COST), 0.3 - COST)
+        # 売り・成行: 始値が損切り以上なら None
+        self.assertIsNone(E.hourly_result("D", "market", (100.0, 100.5, 99.5, None), [(0, 100.5, 100.6, 100.0, 100.2)], COST))
+        self.assertIsNone(E.hourly_result("D", "market", (100.0, 100.5, 99.5, None), [(0, 100.6, 100.7, 100.0, 100.2)], COST))
+        # 売り・成行: 始値が利確以下なら None
+        self.assertIsNone(E.hourly_result("D", "market", (100.0, 100.5, 99.5, 99.6), [(0, 99.6, 99.8, 99.4, 99.5)], COST))
+        self.assertIsNone(E.hourly_result("D", "market", (100.0, 100.5, 99.5, 99.6), [(0, 99.5, 99.8, 99.4, 99.5)], COST))
+        # 指値: 今までどおり lv の入る値で計算する
+        bars_lim = [(0, 100.0, 100.1, 99.6, 99.9), (1, 99.9, 100.3, 99.8, 100.2)]
+        self.assertAlmostEqual(E.hourly_result("U", "limit", (99.7, 99.2, 100.4, None), bars_lim, COST), 0.5 - COST)
+
 
 class GradeTests(unittest.TestCase):
     def test_grade_rules(self):
@@ -144,6 +167,18 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(E.live_position("U", "limit", plan, lv(99.5, 100.3, 99.2))["code"], "broken")
         self.assertEqual(E.live_position("D", "limit", {"entry": 100.3, "stop": 100.8}, lv(100.0, 100.9, 99.9))["code"], "broken")
 
+    def test_decide_base_vs_live_and_check_tags(self):
+        late = {"elapsed": 0.9, "price": 100, "high": 100, "low": 100}
+        c_live, _, _, _, ch_live, _ = E.decide("U", 0.56, 1, self.bt(), 0, False, 0, late)
+        c_base, _, _, _, ch_base, _ = E.decide("U", 0.56, 1, self.bt(), 0, False, 0, None)
+        self.assertEqual((c_live, c_base), ("wait", "go"))
+        self.assertEqual([c[2] for c in ch_live if len(c) == 3], ["time", "event"])
+        self.assertEqual([c[2] for c in ch_base if len(c) == 3], ["event"])
+        en = {"available": True, "side": "U", "checks": list(ch_live)}
+        tm = {"available": True, "advice": {"text": "x", "best": 10}, "now_danger": True, "now_h": 22, "now_ratio": 2.9}
+        E.add_timing(en, tm, live=late)
+        self.assertEqual([c[2] for c in en["checks"] if len(c) == 3], ["time", "hour", "event"])
+
 
 class LogTests(unittest.TestCase):
     def test_resolve_and_record(self):
@@ -159,6 +194,14 @@ class LogTests(unittest.TestCase):
         rec = E.record(log)
         self.assertEqual(rec["by"]["go"], {"label": "エントリー候補", "days": 1, "filled": 1, "win": 1, "total": 59.7})
         self.assertEqual(len(rec["recent"]), 2)
+
+    def test_resolve_log_with_hourly(self):
+        dates = ["2026-01-05", "2026-01-06"]
+        closes, highs, lows = [100.0, 100.6], [None, 100.7], [None, 100.1]
+        log = [{"date": "2026-01-05", "en": {"s": "U", "m": "market", "e": 100.0, "x": 99.3, "d": "go"}}]
+        hourly = {"2026-01-06": [(0, 100.2, 100.7, 100.1, 100.6)]}
+        E.resolve_log(log, dates, closes, highs, lows, COST, hourly=hourly)
+        self.assertEqual(log[0]["enr"], {"f": True, "p": 39.7})       # 始値100.2で買い、100.6で決済
 
 
 class IntegrationTests(unittest.TestCase):

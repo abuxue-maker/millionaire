@@ -105,7 +105,7 @@ class AddEventsTests(unittest.TestCase):
         base = {"currencies": ["USD", "JPY"], "start": "2026-12-22T00:00:00Z", "end": "2026-12-23T00:00:00Z"}
         item = {"t": "2026-12-22T13:30:00Z", "cur": "USD", "ja": "小売売上高", "impact": 3, "jst": "12/22 22:30"}
         en = E.add_events(self.en(), {**base, "state": "blackout", "items": [{**item, "state": "now"}]})
-        self.assertEqual((en["code"], en["log_row"]["d"]), ("wait", "wait"))
+        self.assertEqual((en["code"], en["log_row"]["d"]), ("wait", "small"))
         self.assertEqual(en["checks"][-1][0], "ng")
         self.assertFalse(any(c[1] == "指標：手入力" for c in en["checks"]))
         en = E.add_events(self.en(), {**base, "state": "ahead", "items": [{**item, "state": "ahead"}]})
@@ -116,6 +116,15 @@ class AddEventsTests(unittest.TestCase):
         self.assertEqual((en["code"], en["checks"][-1][0]), ("go", "ok"))
         en = E.add_events(self.en(), {**base, "state": "unknown", "items": [], "reason": "x"})
         self.assertEqual((en["code"], en["checks"][-1][0]), ("go", "info"))
+
+    def test_log_row_done_high_impact_and_unknown(self):
+        base = {"currencies": ["USD", "JPY"], "start": "2026-12-22T00:00:00Z", "end": "2026-12-23T00:00:00Z"}
+        item = {"t": "2026-12-22T13:30:00Z", "cur": "USD", "ja": "小売売上高", "impact": 3, "jst": "12/22 22:30"}
+        en = E.add_events({**self.en(), "base": {"code": "go", "summary": "s。"}},
+                          {**base, "state": "clear", "items": [{**item, "state": "done"}]})
+        self.assertEqual((en["code"], en["log_row"]["d"], en["base"]["code"]), ("go", "small", "go"))
+        en_u = E.add_events(self.en(), {**base, "state": "unknown", "items": [{**item, "state": "done"}], "reason": "x"})
+        self.assertEqual((en_u["code"], en_u["log_row"]["d"]), ("go", "go"))
 
 
 class TakeProfitTests(unittest.TestCase):
