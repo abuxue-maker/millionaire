@@ -7,4 +7,4 @@
 
 ## メモ
 - `main` には自動更新（GitHub Actions）が毎時データを commit する。入れ替えの前に最新の `main` を取り込むこと。
-- テストは `python3 -I test_analyze.py`、`python3 -I test_big.py`、`python3 -I test_entry.py`、`python3 -I test_timing.py`、`python3 -I test_events.py`。
+- テストは `python3 -I test_analyze.py`、`python3 -I test_big.py`、`python3 -I test_entry.py`、`python3 -I test_timing.py`、`python3 -I test_events.py`、`python3 -I test_pairs.py`。
