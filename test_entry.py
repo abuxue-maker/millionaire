@@ -31,9 +31,9 @@ class TradeTests(unittest.TestCase):
 
     def test_levels(self):
         hi, lo = [100.1, 100.4, 100.9], [99.2, 99.7, 99.95]
-        self.assertEqual(E.levels("U", "limit", 100.0, hi, lo), (99.7, 99.2, 100.4))
-        self.assertEqual(E.levels("U", "market", 100.0, hi, lo), (100.0, 99.2, 100.4))
-        self.assertEqual(E.levels("D", "limit", 100.0, hi, lo), (100.4, 100.9, 99.7))
+        self.assertEqual(E.levels("U", "limit", 100.0, hi, lo), (99.7, 99.2, 100.4, None))
+        self.assertEqual(E.levels("U", "market", 100.0, hi, lo), (100.0, 99.2, 100.4, None))
+        self.assertEqual(E.levels("D", "limit", 100.0, hi, lo), (100.4, 100.9, 99.7, None))
         self.assertIsNone(E.levels("U", "market", 100.0, hi, [100.1, 100.2, 100.3]))   # 損切りが入る値より上
 
     def test_side_of(self):
@@ -76,16 +76,16 @@ class BacktestTests(unittest.TestCase):
         for seed in range(8):
             c, h, l, probs, rows = walk(3000, seed)
             bt = E.backtest(c, h, l, probs, rows, COST)
-            for m in E.METHODS:
+            for k in bt["rules"]:
                 for sd in ("U", "D"):
-                    verified += E.grade(bt[m][sd]) == "verified"
-        self.assertLessEqual(verified, 2)
+                    verified += E.grade(bt["rules"][k][sd]) == "verified"
+        self.assertLessEqual(verified, 4)
 
     def test_planted_timing_edge_is_verified(self):
         c, h, l, probs, rows = walk(3000, 1, edge=0.15)
         bt = E.backtest(c, h, l, probs, rows, COST)
-        self.assertEqual(E.grade(bt["market"]["U"]), "verified")
-        self.assertGreater(bt["market"]["U"]["avg"], bt["market"]["U"]["avg_rest"])
+        self.assertEqual(E.grade(bt["rules"]["market_close"]["U"]), "verified")
+        self.assertGreater(bt["rules"]["market_close"]["U"]["avg"], bt["rules"]["market_close"]["U"]["avg_rest"])
 
     def test_trend_without_timing_is_not_verified(self):
         """毎日上がりやすいだけ（合図と無関係）なら、プラスでも「流れの恩恵」にとどまる。"""
@@ -100,23 +100,23 @@ class BacktestTests(unittest.TestCase):
             cc = c[-2]
             rows.append({"i": i, "hi": [cc + 0.1, cc + 0.4, cc + 1.5], "lo": [cc - 1.5, cc - 0.4, cc - 0.1]})
         bt = E.backtest(c, h, l, probs, rows, COST)
-        self.assertGreater(bt["market"]["U"]["avg"], 0)
-        self.assertIn(E.grade(bt["market"]["U"]), ("trend", "positive"))
+        self.assertGreater(bt["rules"]["market_close"]["U"]["avg"], 0)
+        self.assertIn(E.grade(bt["rules"]["market_close"]["U"]), ("trend", "positive"))
 
     def test_counts_are_consistent(self):
         c, h, l, probs, rows = walk(1000, 2)
         bt = E.backtest(c, h, l, probs, rows, COST)
         for sd in ("U", "D"):
-            m = bt["market"][sd]
-            self.assertEqual(m["n"] + m["n_rest"], bt["market"]["every"][sd]["n"])
-            self.assertLessEqual(bt["limit"][sd]["n"], bt["limit"][sd]["n_sig"])
+            for k, r in bt["rules"].items():
+                self.assertEqual(r[sd]["n"] + r[sd]["n_rest"], r["every"][sd]["n"])
+                self.assertLessEqual(r[sd]["n"], r[sd]["n_sig"])
 
 
 class DecideTests(unittest.TestCase):
     def bt(self, avg=5.0, z=2.5, z_diff=2.5, side="U"):
         st = {"n": 500, "n_sig": 500, "win": 0.55, "avg": avg, "z": z, "z_diff": z_diff, "avg_rest": 0.5}
         empty = {"n": 0, "n_sig": 0}
-        return {m: {side: dict(st), ("D" if side == "U" else "U"): empty} for m in E.METHODS}
+        return {"rules": {E.rule_key(m, tp): {side: dict(st), ("D" if side == "U" else "U"): empty} for m, tp in E.RULES}}
 
     def test_even_odds_is_wait(self):
         code, *_ = E.decide(None, 0.505, 0, self.bt(), 0, False, 0, None)
@@ -178,8 +178,8 @@ class IntegrationTests(unittest.TestCase):
             self.assertIn(en["code"], ("go", "small", "wait"))
             self.assertIn("record", en)
             self.assertEqual(en["pair"], "usdjpy")
-            for m in E.METHODS:
-                self.assertIn("every", en["backtest"][m])
+            for k in en["backtest"]["rules"]:
+                self.assertIn("every", en["backtest"]["rules"][k])
             with open(blog, encoding="utf-8") as f:
                 rows = json.load(f)
             if en["plan"]:

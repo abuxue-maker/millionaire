@@ -1,0 +1,164 @@
+"""経済指標の予定（events.py）と、利確（entry.py）のテスト。python -I test_events.py"""
+import datetime as dt
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import entry as E  # noqa: E402
+import events as EV  # noqa: E402
+
+RAW = [
+    {"title": "Core Retail Sales m/m", "country": "USD", "date": "2026-12-22T08:30:00-05:00", "impact": "High", "forecast": "-0.1%", "previous": "0.6%"},
+    {"title": "Capacity Utilization Rate", "country": "USD", "date": "2026-12-22T09:15:00-05:00", "impact": "Medium", "forecast": "76.7%", "previous": "76.4%"},
+    {"title": "German ifo Business Climate", "country": "EUR", "date": "2026-12-22T04:00:00-05:00", "impact": "High", "forecast": "", "previous": ""},
+    {"title": "BOJ Policy Rate", "country": "JPY", "date": "2026-12-23T12:00:00+09:00", "impact": "High", "forecast": "0.75%", "previous": "0.50%"},
+    {"title": "Bank Holiday", "country": "JPY", "date": "2026-12-24T00:00:00+09:00", "impact": "Holiday"},
+    {"title": "broken", "country": "USD", "date": "not a date", "impact": "High"},
+]
+T0 = dt.datetime(2026, 12, 22, 1, 0, tzinfo=dt.timezone.utc)
+
+
+def stored(tmp, now=T0):
+    path = os.path.join(tmp, "events.json")
+    EV.main(now=now, path=path, getter=lambda u: json.dumps(RAW))
+    return path
+
+
+class ParseTests(unittest.TestCase):
+    def test_parse(self):
+        items = EV.parse(RAW)
+        self.assertEqual(len(items), 5)                         # 日付の壊れた行は除く
+        self.assertEqual(items[0]["t"], "2026-12-22T13:30:00Z")
+        self.assertEqual(items[0]["impact"], 3)
+        self.assertEqual(items[0]["ja"], "小売売上高（自動車除くコア） 前月比")
+        self.assertEqual(items[3]["t"], "2026-12-23T03:00:00Z")
+        self.assertEqual(items[4]["impact"], 0)
+
+    def test_title_ja(self):
+        self.assertEqual(EV.title_ja("Non-Farm Employment Change"), "雇用統計（非農業部門雇用者数）")
+        self.assertEqual(EV.title_ja("ADP Non-Farm Employment Change"), "ADP雇用統計")
+        self.assertEqual(EV.title_ja("Something New"), "Something New")
+
+    def test_merge_and_refresh(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = stored(d)
+            ev = EV.load(path)
+            self.assertTrue(ev["ok"])
+            self.assertEqual(len(ev["items"]), 5)
+            calls = []
+            EV.main(now=T0 + dt.timedelta(hours=1), path=path, getter=lambda u: calls.append(u) or "[]")
+            self.assertEqual(calls, [])                         # 3時間以内は取りに行かない
+            EV.main(now=T0 + dt.timedelta(hours=4), path=path, getter=lambda u: (_ for _ in ()).throw(OSError("down")))
+            ev = EV.load(path)
+            self.assertFalse(ev["ok"])
+            self.assertEqual(len(ev["items"]), 5)               # 取れなくても、前回の予定は残す
+            self.assertEqual(ev["fetched"], "2026-12-22T01:00:00Z")
+
+
+class DayCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ev = EV.load(stored(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_window_is_london_day(self):
+        a, b = EV.london_window("2026-12-22")
+        self.assertEqual((a.hour, b.hour), (0, 0))
+        a, _ = EV.london_window("2026-07-22")
+        self.assertEqual(a.hour, 23)                            # 夏時間は前日23時（UTC）から
+
+    def test_states(self):
+        r = EV.day_check(self.ev, "usdjpy", "2026-12-22", now=T0)
+        self.assertEqual(r["state"], "ahead")
+        self.assertEqual([e["cur"] for e in r["items"]], ["USD", "USD"])   # ユーロの指標は入らない
+        r = EV.day_check(self.ev, "usdjpy", "2026-12-22", now=dt.datetime(2026, 12, 22, 13, 10, tzinfo=dt.timezone.utc), live=True)
+        self.assertEqual(r["state"], "blackout")
+        r = EV.day_check(self.ev, "usdjpy", "2026-12-22", now=dt.datetime(2026, 12, 22, 14, 0, tzinfo=dt.timezone.utc), live=True)
+        self.assertEqual(r["state"], "clear")
+        self.assertEqual(EV.day_check(self.ev, "eurjpy", "2026-12-22", now=T0)["state"], "ahead")
+        self.assertEqual(EV.day_check(self.ev, "gbpjpy", "2026-12-22", now=T0)["state"], "clear")
+        self.assertEqual(EV.day_check(self.ev, "gbpjpy", "2026-12-23", now=T0)["state"], "ahead")     # 日銀
+
+    def test_unknown_when_missing_or_stale(self):
+        self.assertEqual(EV.day_check({}, "usdjpy", "2026-12-22", now=T0)["state"], "unknown")
+        late = T0 + dt.timedelta(days=5)
+        self.assertEqual(EV.day_check(self.ev, "usdjpy", "2026-12-22", now=late)["state"], "unknown")
+        self.assertEqual(EV.day_check(self.ev, "usdjpy", "2027-01-05", now=T0)["state"], "unknown")  # その日の予定がまだない
+
+    def test_next_business_day(self):
+        self.assertEqual(EV.next_business_day("2026-12-18"), "2026-12-21")
+
+
+class AddEventsTests(unittest.TestCase):
+    def en(self, code="go"):
+        return {"available": True, "code": code, "label": E.DECISION_LABEL[code], "summary": "s。", "side": "U",
+                "checks": [["ok", "a"], ["info", "指標：手入力"]], "log_row": {"d": code}}
+
+    def test_blackout_ahead_clear_unknown(self):
+        base = {"currencies": ["USD", "JPY"], "start": "2026-12-22T00:00:00Z", "end": "2026-12-23T00:00:00Z"}
+        item = {"t": "2026-12-22T13:30:00Z", "cur": "USD", "ja": "小売売上高", "impact": 3, "jst": "12/22 22:30"}
+        en = E.add_events(self.en(), {**base, "state": "blackout", "items": [{**item, "state": "now"}]})
+        self.assertEqual((en["code"], en["log_row"]["d"]), ("wait", "wait"))
+        self.assertEqual(en["checks"][-1][0], "ng")
+        self.assertFalse(any(c[1] == "指標：手入力" for c in en["checks"]))
+        en = E.add_events(self.en(), {**base, "state": "ahead", "items": [{**item, "state": "ahead"}]})
+        self.assertEqual(en["code"], "small")
+        self.assertTrue(en["half"])
+        self.assertIn("22:30", en["checks"][-1][1])
+        en = E.add_events(self.en(), {**base, "state": "clear", "items": []})
+        self.assertEqual((en["code"], en["checks"][-1][0]), ("go", "ok"))
+        en = E.add_events(self.en(), {**base, "state": "unknown", "items": [], "reason": "x"})
+        self.assertEqual((en["code"], en["checks"][-1][0]), ("go", "info"))
+
+
+class TakeProfitTests(unittest.TestCase):
+    def test_levels_with_target(self):
+        hi, lo = [100.1, 100.4, 100.9], [99.2, 99.7, 99.95]
+        self.assertEqual(E.levels("U", "market", 100.0, hi, lo, "mid")[3], 100.4)
+        self.assertEqual(E.levels("U", "market", 100.0, hi, lo, "near")[3], 100.1)
+        self.assertIsNone(E.levels("U", "market", 100.0, hi, lo, "close")[3])
+        self.assertEqual(E.levels("D", "limit", 100.0, hi, lo, "mid")[3], 99.7)
+        self.assertIsNone(E.levels("U", "market", 100.0, [99.9, 100.4, 100.9], lo, "near"))   # 利確が入る値より下
+
+    def test_trade_with_target_daily(self):
+        # 成行: 利確に届けば利確。損切りにも届いた日は損切り
+        self.assertAlmostEqual(E.trade("U", "market", 100.0, 99.0, 100.6, 99.5, 100.1, 0.0, 100.4), 0.4)
+        self.assertAlmostEqual(E.trade("U", "market", 100.0, 99.0, 100.6, 98.9, 100.1, 0.0, 100.4), -1.0)
+        # 指値: 利確と終値の不利なほう
+        self.assertAlmostEqual(E.trade("U", "limit", 99.7, 99.0, 100.6, 99.5, 100.1, 0.0, 100.4), 0.4)
+        self.assertAlmostEqual(E.trade("U", "limit", 99.7, 99.0, 100.6, 99.5, 99.9, 0.0, 100.4), 0.2)
+        self.assertAlmostEqual(E.trade("D", "market", 100.0, 101.0, 100.2, 99.5, 99.9, 0.0, 99.6), 0.4)
+
+    def test_trade_hourly_order(self):
+        # (t, o, h, l, c)
+        up_first = [(0, 100.0, 100.5, 99.9, 100.4), (1, 100.4, 100.4, 98.8, 99.0), (2, 99.0, 99.2, 98.9, 99.1)]
+        self.assertAlmostEqual(E.trade_hourly("U", "market", 100.0, 99.0, up_first, 0.0, 100.4), 0.4)   # 利確が先
+        self.assertAlmostEqual(E.trade_hourly("U", "market", 100.0, 99.0, up_first, 0.0, None), -1.0)   # 利確なしなら損切り
+        same_bar = [(0, 100.0, 100.5, 98.9, 100.0)]
+        self.assertAlmostEqual(E.trade_hourly("U", "market", 100.0, 99.0, same_bar, 0.0, 100.4), -1.0)  # 同じ1時間は損切り
+        # 指値: 約定する前の高値では利確しない
+        lim = [(0, 100.0, 100.6, 99.9, 100.2), (1, 100.2, 100.2, 99.6, 99.8), (2, 99.8, 100.1, 99.7, 100.0)]
+        self.assertAlmostEqual(E.trade_hourly("U", "limit", 99.7, 99.0, lim, 0.0, 100.4), 0.3)          # 終値100.0
+        self.assertIsNone(E.trade_hourly("U", "limit", 99.0, 98.5, lim, 0.0, 100.4))
+        self.assertAlmostEqual(E.trade_hourly("D", "market", 100.0, 101.0, [(0, 100, 100.2, 99.5, 99.6)], 0.0, 99.6), 0.4)
+
+    def test_best_rule_prefers_close_unless_target_is_better(self):
+        def st(avg):
+            return {"n": 500, "avg": avg}
+        bt = {"rules": {E.rule_key(m, tp): {"U": st(a), "D": {"n": 0}} for (m, tp), a in
+                        zip(E.RULES, [-2.0, -1.0, -3.0, 4.0, -1.0, -4.0])}}
+        self.assertEqual(E.best_rule(bt, "U"), ("market", "close"))
+        bt["rules"]["market_mid"]["U"] = st(5.0)
+        self.assertEqual(E.best_rule(bt, "U"), ("market", "mid"))
+        self.assertEqual(E.best_rule(bt, "D"), ("limit", "close"))      # 件数不足
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
