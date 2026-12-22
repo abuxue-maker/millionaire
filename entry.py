@@ -9,9 +9,11 @@
   押し目待ち: 買いは「安値の予想の中央」に指値、売りは「高値の予想の中央」に指値
   成行    : 日の始まり（前日の終値）で入る
   損切り  : 買いは「安値の予想の下側（10回中1回しか届かない水準）」、売りは「高値の予想の上側」
-  決済    : その日の終値。指値が約定しなければ取り消す
-日足しか使わないため、同じ日に損切りと利益の両方に届いた場合の順番は分からない。
-そこで利確の指値は置かず、損切りに届いた日は必ず損切りとして数える（不利な側に数える）。
+  利確    : 3通りを比べる。なし（終値まで）／高値の予想の中央（売りは安値の予想の中央）／
+            高値の予想の下側（10回中9回は届く近い水準。売りは安値の予想の上側）
+  決済    : 利確にも損切りにも届かなければ、その日の終値。指値が約定しなければ取り消す
+日足しか使わないため、同じ日に損切りと利確の両方に届いた場合の順番は分からない。
+そこで損切りに届いた日は必ず損切りとして数え、指値で入った日の利確は、利確の値と終値の不利なほうで数える。
 """
 import math
 
@@ -23,6 +25,8 @@ COSTS = {"usdjpy": 0.003, "eurjpy": 0.006, "gbpjpy": 0.012}   # 円（スプレ�
 PAIR_NAMES = {"usdjpy": "ドル円", "eurjpy": "ユーロ円", "gbpjpy": "ポンド円"}
 METHODS = ("limit", "market")
 METHOD_LABEL = {"limit": "押し目・戻り待ち（指値）", "market": "朝に成行"}
+TPS = ("close", "mid", "near")
+TP_LABEL = {"close": "利確なし（終値まで）", "mid": "利確：予想の中央", "near": "利確：近い水準"}
 SIDE_LABEL = {"U": "買い", "D": "売り"}
 DECISION_LABEL = {"go": "エントリー候補", "small": "条件付き（小さく）", "wait": "見送り"}
 CAL_WIN, MULT_REFIT = 250, 20
@@ -42,31 +46,72 @@ def side_of(p):
     return None
 
 
-def levels(side, method, c0, hi, lo):
-    """hi, lo: 高値・安値の予想 [10%, 中央, 90%]。(入る値, 損切り, 参考の利確) を返す。"""
+def levels(side, method, c0, hi, lo, tp="close"):
+    """hi, lo: 高値・安値の予想 [10%, 中央, 90%]。(入る値, 損切り, 参考の値, 利確の値かNone) を返す。"""
     if side == "U":
         entry = lo[1] if method == "limit" else c0
         stop, ref = lo[0], hi[1]
         if stop >= entry - 1e-9:
+            return None
+        target = {"close": None, "mid": hi[1], "near": hi[0]}[tp]
+        if target is not None and target <= entry + 1e-9:
             return None
     else:
         entry = hi[1] if method == "limit" else c0
         stop, ref = hi[2], lo[1]
         if stop <= entry + 1e-9:
             return None
-    return entry, stop, ref
+        target = {"close": None, "mid": lo[1], "near": lo[2]}[tp]
+        if target is not None and target >= entry - 1e-9:
+            return None
+    return entry, stop, ref, target
 
 
-def trade(side, method, entry, stop, H, L, C, cost):
-    """1日の取引の損益（円、コスト込み）。指値が約定しなければ None。"""
+def trade_hourly(side, method, entry, stop, bars, cost, target=None):
+    """1時間足で、約定・損切り・利確の順番を確かめた損益（円、コスト込み）。指値が約定しなければ None。
+    同じ1時間の中で順番が分からないとき（約定した1時間の中の損切り、同じ1時間に損切りと利確）は、不利な側に数える。"""
+    sg = 1 if side == "U" else -1
+    k = 0
+    if method == "limit":
+        while k < len(bars) and not (bars[k][3] <= entry + 1e-9 if side == "U" else bars[k][2] >= entry - 1e-9):
+            k += 1
+        if k == len(bars):
+            return None
+        b = bars[k]
+        if (b[3] <= stop + 1e-9) if side == "U" else (b[2] >= stop - 1e-9):
+            return sg * (stop - entry) - cost
+        k += 1
+    for b in bars[k:]:
+        hit_s = (b[3] <= stop + 1e-9) if side == "U" else (b[2] >= stop - 1e-9)
+        if hit_s:
+            return sg * (stop - entry) - cost
+        if target is not None and ((b[2] >= target - 1e-9) if side == "U" else (b[3] <= target + 1e-9)):
+            return sg * (target - entry) - cost
+    return sg * (bars[-1][4] - entry) - cost
+
+
+def trade(side, method, entry, stop, H, L, C, cost, target=None):
+    """1日の取引の損益（円、コスト込み）。指値が約定しなければ None。
+    損切りと利確の両方に届いた日は損切り。指値で入った日は、高値・安値が約定の前か後か分からないので、
+    利確に届いても、利確の値と終値の不利なほうで数える。"""
     if side == "U":
         if method == "limit" and L > entry + 1e-9:
             return None
-        out = stop if L <= stop + 1e-9 else C
+        if L <= stop + 1e-9:
+            out = stop
+        elif target is not None and H >= target - 1e-9:
+            out = target if method == "market" else min(target, C)
+        else:
+            out = C
         return out - entry - cost
     if method == "limit" and H < entry - 1e-9:
         return None
-    out = stop if H >= stop - 1e-9 else C
+    if H >= stop - 1e-9:
+        out = stop
+    elif target is not None and L <= target + 1e-9:
+        out = target if method == "market" else max(target, C)
+    else:
+        out = C
     return entry - out - cost
 
 
@@ -119,15 +164,26 @@ def grade(st):
     return "trend"
 
 
-def backtest(closes, highs, lows, probs, rows, cost):
+def rule_key(method, tp):
+    return f"{method}_{tp}"
+
+
+RULES = [(m, tp) for m in METHODS for tp in TPS]
+
+
+def backtest(closes, highs, lows, probs, rows, cost, dates=None, hourly=None):
     """probs: {日の番号 i: 上の確率}、rows: [{"i", "hi":[3], "lo":[3]}]（その日までのデータで作った予想）。
 
-    毎日、買い・売り × 押し目待ち・成行 の4通りの結果を出しておき、合図があった日と、なかった日に分けて比べる。
+    毎日、買い・売り × 入り方2通り × 利確3通り の結果を出しておき、合図があった日と、なかった日に分けて比べる。
+    hourly: {日付: その日の1時間足}（timing.group_days の形）。ある日は、約定・損切り・利確の順番を1時間足で確かめる。
     """
+    hourly = hourly or {}
+    n_hourly = 0
     n = len(closes)
-    sig_p = {(m, sd): [] for m in METHODS for sd in ("U", "D")}
-    rest = {(m, sd): [] for m in METHODS for sd in ("U", "D")}
-    every = {(m, sd): [] for m in METHODS for sd in ("U", "D")}
+    keys = [(rule_key(m, tp), m, tp) for m, tp in RULES]
+    sig_p = {(k, sd): [] for k, _, _ in keys for sd in "UD"}
+    rest = {(k, sd): [] for k, _, _ in keys for sd in "UD"}
+    every = {(k, sd): [] for k, _, _ in keys for sd in "UD"}
     sig = {"U": 0, "D": 0}
     used = []
     for r in rows:
@@ -136,24 +192,32 @@ def backtest(closes, highs, lows, probs, rows, cost):
             continue
         used.append(i)
         H, L, C, c0 = highs[i + 1], lows[i + 1], closes[i + 1], closes[i]
+        hb = hourly.get(dates[i + 1]) if dates else None
+        n_hourly += hb is not None
         side = side_of(probs[i])
         if side:
             sig[side] += 1
-        for sd in ("U", "D"):
-            for m in METHODS:
-                lv = levels(sd, m, c0, r["hi"], r["lo"])
+        for sd in "UD":
+            for k, m, tp in keys:
+                lv = levels(sd, m, c0, r["hi"], r["lo"], tp)
                 if lv is None:
                     continue
-                x = trade(sd, m, lv[0], lv[1], H, L, C, cost)
+                if hb is not None:
+                    x = trade_hourly(sd, m, lv[0], lv[1], hb, cost, lv[3])
+                else:
+                    x = trade(sd, m, lv[0], lv[1], H, L, C, cost, lv[3])
                 if x is None:
                     continue
-                every[(m, sd)].append(x)
-                (sig_p if side == sd else rest)[(m, sd)].append(x)
-    out = {m: {sd: summarize(sig_p[(m, sd)], sig[sd], rest[(m, sd)]) for sd in ("U", "D")} for m in METHODS}
-    for m in METHODS:
-        out[m]["all"] = summarize(sig_p[(m, "U")] + sig_p[(m, "D")], sig["U"] + sig["D"])
-        out[m]["every"] = {sd: summarize(every[(m, sd)], len(used)) for sd in ("U", "D")}
+                every[(k, sd)].append(x)
+                (sig_p if side == sd else rest)[(k, sd)].append(x)
+    out = {"rules": {}}
+    for k, m, tp in keys:
+        blk = {sd: summarize(sig_p[(k, sd)], sig[sd], rest[(k, sd)]) for sd in "UD"}
+        blk["every"] = {sd: summarize(every[(k, sd)], len(used)) for sd in "UD"}
+        blk.update({"method": m, "tp": tp})
+        out["rules"][k] = blk
     out["days"] = len(used)
+    out["hourly_days"] = n_hourly
     out["from"] = used[0] if used else None
     return out
 
@@ -194,12 +258,19 @@ def walk_levels(closes, highs, lows, learn_range, cellfn, LN):
 
 
 # ---------------------------------------------------------------- 判定
-def best_method(bt, side):
-    """この向きで、成績の良い入り方。どちらも件数不足なら押し目待ち。"""
-    cands = [m for m in METHODS if bt[m][side].get("n", 0) >= MIN_TRADES]
-    if not cands:
-        return "limit"
-    return max(cands, key=lambda m: bt[m][side]["avg"])
+def best_rule(bt, side):
+    """この向きで、成績の良い (入り方, 利確)。利確を置くのは、利確なしより良いときだけ。全部件数不足なら押し目待ち・利確なし。"""
+    R = bt["rules"]
+    ok = [(m, tp) for m, tp in RULES if R[rule_key(m, tp)][side].get("n", 0) >= MIN_TRADES]
+    if not ok:
+        return "limit", "close"
+    m = max({m for m, _ in ok}, key=lambda m: max(R[rule_key(m, tp)][side]["avg"] for mm, tp in ok if mm == m))
+    tps = [tp for mm, tp in ok if mm == m]
+    tp = max(tps, key=lambda tp: R[rule_key(m, tp)][side]["avg"])
+    base = R[rule_key(m, "close")][side]
+    if "close" in tps and R[rule_key(m, tp)][side]["avg"] <= base["avg"]:
+        tp = "close"
+    return m, tp
 
 
 def live_position(side, method, plan, live):
@@ -231,9 +302,9 @@ def decide(side, p, strength, bt, stmt_level, zone, tier, live):
     checks = []
     if side is None:
         checks.append(["ng", f"向き：上の確率が{p * 100:.1f}%で、ほぼ五分です（52%以上で買い、48%以下で売り）。"])
-        return "wait", None, None, checks, "上下がほぼ五分のため、見送りです。"
-    method = best_method(bt, side)
-    st = bt[method][side]
+        return "wait", None, None, None, checks, "上下がほぼ五分のため、見送りです。"
+    method, tp = best_rule(bt, side)
+    st = bt["rules"][rule_key(method, tp)][side]
     g = grade(st)
     pp = p if side == "U" else 1 - p
     sl = ["ほぼ五分", "弱", "強"][strength]
@@ -298,10 +369,10 @@ def decide(side, p, strength, bt, stmt_level, zone, tier, live):
         summary = f"{SIDE_LABEL[side]}の向きですが、この入り方の成績は偶然の範囲（ほぼ損益ゼロ）のため、見送りです。"
     else:
         summary = f"{SIDE_LABEL[side]}の向きですが、この入り方は過去の検証でコスト負けしているため、見送りです。"
-    return code, method, g, checks, summary
+    return code, method, tp, g, checks, summary
 
 
-def build(dates, closes, highs, lows, big, stmt_level, pair="usdjpy", live=None):
+def build(dates, closes, highs, lows, big, stmt_level, pair="usdjpy", live=None, bars=None):
     """画面に出すエントリー判断。live は、使える現在値（bigmove.live_usable を通したもの）か None。"""
     import bigmove as B
     import learn as LN
@@ -314,30 +385,49 @@ def build(dates, closes, highs, lows, big, stmt_level, pair="usdjpy", live=None)
     learn = h.get("learn") or {}
     probs = walk_probs(s, learn.get("dir"), B.ensemble, B.head_walk, B.HEAD_K, LN)
     rows = walk_levels(closes, highs, lows, learn.get("range"), B.cell_fn(closes), LN)
-    bt = backtest(closes, highs, lows, probs, rows, cost)
+    hourly = {}
+    if bars:
+        import timing as TM
+        hourly = dict(TM.group_days(bars))
+    bt = backtest(closes, highs, lows, probs, rows, cost, dates, hourly)
     p = h.get("p_up_stat")
     side = side_of(p)
     zone = bool((big.get("state") or {}).get("zone"))
-    code, method, g, checks, summary = decide(side, p, h.get("strength", 0), bt, stmt_level, zone,
+    code, method, tp, g, checks, summary = decide(side, p, h.get("strength", 0), bt, stmt_level, zone,
                                               big.get("tier", 0), live)
     c0 = closes[-1]
     hi = [hl["high"]["lo"], hl["high"]["mid"], hl["high"]["hi"]]
     lo = [hl["low"]["lo"], hl["low"]["mid"], hl["low"]["hi"]]
     plan = None
     if side:
-        lv = levels(side, method, c0, hi, lo)
+        lv = levels(side, method, c0, hi, lo, tp) or levels(side, method, c0, hi, lo)
         if lv:
-            e, x, ref = lv
+            e, x, ref, tgt = lv
             plan = {"side": side, "method": method, "method_label": METHOD_LABEL[method],
+                    "tp": tp if tgt is not None else "close", "tp_label": TP_LABEL[tp if tgt is not None else "close"],
                     "entry": round(e, 3), "stop": round(x, 3), "ref": round(ref, 3),
+                    "target": None if tgt is None else round(tgt, 3),
+                    "target_pips": None if tgt is None else pips(abs(tgt - e)),
+                    "rr": None if tgt is None else round(abs(tgt - e) / abs(e - x), 2),
                     "risk": round(abs(e - x), 3), "risk_pips": pips(abs(e - x)),
                     "ref_pips": pips(abs(ref - e)), "c0": round(c0, 3)}
+    if plan:
+        alts = []
+        for k in TPS:
+            lvk = levels(side, method, c0, hi, lo, k)
+            st = bt["rules"][rule_key(method, k)][side]
+            if lvk is None:
+                continue
+            alts.append({"tp": k, "label": TP_LABEL[k], "price": None if lvk[3] is None else round(lvk[3], 3),
+                         "pips": None if lvk[3] is None else pips(abs(lvk[3] - lvk[0])),
+                         "n": st.get("n", 0), "win": st.get("win"), "avg": st.get("avg"), "chosen": k == plan["tp"]})
+        plan["targets"] = alts
     pos = live_position(side, method, plan, live) if plan else None
     if pos and pos["code"] == "broken" and code != "wait":
         code, summary = "wait", "見送りです（今日すでに損切りの水準に届いています）。"
     log_row = None
     if plan:
-        log_row = {"s": side, "m": method, "e": plan["entry"], "x": plan["stop"], "d": code}
+        log_row = {"s": side, "m": method, "e": plan["entry"], "x": plan["stop"], "t": plan["target"], "d": code}
     return {"available": True, "code": code, "label": DECISION_LABEL[code], "summary": summary,
             "side": side, "p_up": p, "grade": g, "checks": checks, "plan": plan, "position": pos,
             "backtest": bt, "split_date": dates[bt["from"]] if bt.get("from") is not None else None,
@@ -365,6 +455,49 @@ def add_timing(en, tm, live):
     return en
 
 
+def _set_code(en, code, summary=None):
+    en["code"], en["label"] = code, DECISION_LABEL[code]
+    if summary:
+        en["summary"] = summary
+    if en.get("log_row"):
+        en["log_row"]["d"] = code
+
+
+def add_events(en, chk):
+    """経済指標の予定（events.day_check の結果）を、判定とチェック項目に反映する（手入力の「指標」の欄と入れ替える）。"""
+    if not en or not en.get("available") or chk is None:
+        return en
+    import events as EV
+    checks = [c for c in en["checks"] if not (c[0] == "info" and c[1].startswith("指標"))]
+    curs = "・".join(chk.get("currencies", []))
+    a, b = chk.get("start"), chk.get("end")
+    span = f"日本時間 {EV.jst(a)}〜{EV.jst(b)}" if a and b else "その日"
+    high = [e for e in chk.get("items", []) if e["impact"] >= 3]
+    mid = [e for e in chk.get("items", []) if e["impact"] == 2]
+    mid_txt = ("（★2: " + "、".join(EV.describe(e) for e in mid[:4]) + "）") if mid else ""
+    st = chk.get("state")
+    if st == "unknown":
+        checks.append(["info", f"指標：予定を取得できていません（{chk.get('reason', '')}）。発表30分前〜発表後15分の新規は避けてください。"])
+    elif st == "blackout":
+        now_e = [e for e in high if e["state"] == "now"]
+        checks.append(["ng", "指標：いまは重要指標の発表前後です（" + "、".join(EV.describe(e) for e in now_e)
+                       + "）。発表の15分後までは、新規は見送ります。"])
+        if en["code"] != "wait":
+            _set_code(en, "wait", "見送りです（重要指標の発表前後）。")
+    elif st == "ahead":
+        ahead = [e for e in high if e["state"] == "ahead"]
+        checks.append(["warn", "指標：終値までに重要指標があります（" + "、".join(EV.describe(e) for e in ahead)
+                       + f"）{mid_txt}。発表で損切りまで一気に動き、滑ることもあるので、数量を半分にするか、発表の30分前に手じまいします。"])
+        en["half"] = True
+        if en["code"] == "go":
+            _set_code(en, "small", en["summary"] + "終値までに重要指標があるため、数量は半分にします。")
+    else:
+        checks.append(["ok", f"指標：{span}に、{curs}の重要指標（★3）はありません{mid_txt}。"])
+    en["checks"] = checks
+    en["events"] = chk
+    return en
+
+
 # ---------------------------------------------------------------- 記録（毎日の判断と答え合わせ）
 def resolve_log(log, dates, closes, highs, lows, cost):
     pos = {d: i for i, d in enumerate(dates)}
@@ -375,7 +508,7 @@ def resolve_log(log, dates, closes, highs, lows, cost):
         i = pos.get(e["date"])
         if i is None or i + 1 >= len(dates) or highs[i + 1] is None or lows[i + 1] is None:
             continue
-        x = trade(en["s"], en["m"], en["e"], en["x"], highs[i + 1], lows[i + 1], closes[i + 1], cost)
+        x = trade(en["s"], en["m"], en["e"], en["x"], highs[i + 1], lows[i + 1], closes[i + 1], cost, en.get("t"))
         e["enr"] = {"f": x is not None, "p": None if x is None else pips(x)}
     return log
 

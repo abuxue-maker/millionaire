@@ -431,29 +431,41 @@ function renderEntry(){
   if (!E){ el.innerHTML = ""; return; }
   if (!E.available){ el.innerHTML = `<div class="ent wait"><div class="note" style="margin:0">エントリー判断</div><div class="note">${E.reason || "判定できません"}</div></div>`; return; }
   const P = E.plan, bt = E.backtest, act = E.code !== "wait" && P;
-  const half = E.code === "small" || (D.big.tier >= 2);
+  const half = E.code === "small" || (D.big.tier >= 2) || !!E.half;
+  const sellWord = P && P.side === "D" ? "買い戻す値" : "売る値";
   let plan = "";
-  if (act){
-    plan = `<div class="plan">
+  const planBody = () => `<div class="plan">
       <div class="k">向き</div><div><b style="color:var(--${P.side==="U"?"up":"dn"})">${SIDE[P.side]}</b>（${P.method_label}）</div>
       <div class="k">入る値</div><div><b class="mono">${fx(P.entry)}</b>${P.method==="limit" ? `　<span class="note" style="display:inline">${P.side==="U"?"ここまで下がったら買う指値":"ここまで上がったら売る指値"}</span>` : `　<span class="note" style="display:inline">日足の始まり（日本時間9時、夏時間は8時）の価格</span>`}</div>
       <div class="k">損切り</div><div><b class="mono">${fx(P.stop)}</b>　<span class="note" style="display:inline">${P.risk_pips}pip（10回中1回しか届かない水準）</span></div>
-      <div class="k">決済</div><div>その日の終値（翌朝9時、夏時間は8時）で手じまい。${P.method==="limit" ? "約定しなければ、同じ時刻に取り消し。" : ""}</div>
-      <div class="k">参考</div><div class="note" style="margin:0">その日の${P.side==="U"?"高値":"安値"}の予想は ${fx(P.ref)}（入る値から ${P.ref_pips}pip）。検証は利確の指値を置かない条件です。</div>
+      <div class="k">${sellWord}</div><div>${P.target !== null
+        ? `<b class="mono">${fx(P.target)}</b>　<span class="note" style="display:inline">利確の指値（入る値から ${P.target_pips}pip、損切り幅の${P.rr}倍）</span><br>届かなければ、その日の終値（翌朝9時、夏時間は8時）で${P.side==="U"?"売る":"買い戻す"}。`
+        : `<b>その日の終値</b>（翌朝9時、夏時間は8時）で${P.side==="U"?"売る":"買い戻す"}。<br><span class="note" style="display:inline">利確の指値は置きません（下の表のとおり、置くと平均の損益が下がりました）。損切り ${fx(P.stop)} に届いたら、その時点で${P.side==="U"?"売り":"買い戻し"}。</span>`}${P.method==="limit" ? "<br>指値が約定しなければ、翌朝9時に取り消し。" : ""}</div>
     </div>
+    ${P.targets && P.targets.length ? `<table style="margin-top:6px"><tr><th>${sellWord}の決め方</th><th>値</th><th>勝率</th><th>平均pip</th></tr>${P.targets.map(x => `<tr class="${x.chosen?"sel":""}"><td>${x.label}</td><td class="mono">${x.price===null?"終値":fx(x.price)}${x.pips===null?"":`<br><span class="note">+${x.pips}pip</span>`}</td><td class="mono">${x.n?pct(x.win,0):"—"}</td><td class="mono">${x.n?sp(x.avg):"—"}</td></tr>`).join("")}</table>
+    <div class="note">過去の検証（この向き・この入り方、コスト込み）。近い値で利確すると勝率は上がりますが、負けたときの損切り（${P.risk_pips}pip）が大きいので、平均では不利になりがちです。太字が、いまの計画で使う決め方です。</div>` : ""}`;
+  if (act){
+    plan = `${planBody()}
     ${E.position ? `<div class="livebar" style="margin:6px 0 0">${E.position.text}</div>` : ""}
     <div class="size"><label for="riskYen">1回の損失の上限</label><input id="riskYen" type="number" inputmode="numeric" min="0" step="1000" value="${riskYen()}"><span>円 →</span><span id="sizeOut">${sizeText(P.risk, riskYen(), half)}</span></div>
     <div class="note">損切りまでの幅（${P.risk_pips}pip）から計算した、損切りになっても上限を超えない数量です。</div>`;
-  } else if (E.position && E.position.code === "broken"){
-    plan = `<div class="livebar" style="margin:6px 0 0">${E.position.text}</div>`;
+  } else if (P){
+    plan = `${E.position && E.position.code === "broken" ? `<div class="livebar" style="margin:6px 0 0">${E.position.text}</div>` : ""}
+    <details style="margin-top:8px"><summary>もし入るなら（参考。今日は見送りの判定です）</summary>${planBody()}</details>`;
   }
   const chk = `<ul class="chk">${E.checks.map(([s, tx]) => `<li class="${s}"><span class="ic">${ENT_IC[s]}</span><span>${tx}</span></li>`).join("")}</ul>`;
-  const btRow = (m, sd, lab) => {
-    const s = bt[m][sd];
+  const MLAB = {limit:"押し目待ち", market:"朝に成行"}, TLAB = {close:"終値まで", mid:"利確・中央", near:"利確・近い"};
+  const btRow = (k, sd) => {
+    const r = bt.rules[k], s = r[sd], lab = `${SIDE[sd]}・${MLAB[r.method]}・${TLAB[r.tp]}`;
     if (!s || !s.n) return `<tr><td>${lab}</td><td class="mono">${s ? s.n_sig : 0}</td><td colspan="4">合図なし</td></tr>`;
-    return `<tr><td>${lab}</td><td class="mono">${s.n}${m==="limit" ? `<br><span class="note">約定${pct(s.fill,0)}</span>` : ""}</td><td class="mono">${pct(s.win,0)}</td><td class="mono">${sp(s.avg)}</td><td class="mono">${s.avg_rest===undefined?"—":sp(s.avg_rest)}</td><td>${GRADE[gradeOf(s, E.min_trades)]}</td></tr>`;
+    return `<tr class="${P && P.side===sd && P.method===r.method && P.tp===r.tp ? "sel" : ""}"><td>${lab}</td><td class="mono">${s.n}${r.method==="limit" ? `<br><span class="note">約定${pct(s.fill,0)}</span>` : ""}</td><td class="mono">${pct(s.win,0)}</td><td class="mono">${sp(s.avg)}</td><td class="mono">${s.avg_rest===undefined?"—":sp(s.avg_rest)}</td><td>${GRADE[gradeOf(s, E.min_trades)]}</td></tr>`;
   };
-  const evRow = (m, sd, lab) => { const s = bt[m].every[sd]; return s && s.n ? `<tr><td>${lab}</td><td class="mono">${s.n}</td><td class="mono">${pct(s.win,0)}</td><td class="mono">${sp(s.avg)}</td><td>—</td><td></td></tr>` : ""; };
+  const evRow = (sd) => { const s = bt.rules.market_close.every[sd]; return s && s.n ? `<tr><td>（比較）毎日${SIDE[sd]}・朝に成行・終値まで</td><td class="mono">${s.n}</td><td class="mono">${pct(s.win,0)}</td><td class="mono">${sp(s.avg)}</td><td>—</td><td></td></tr>` : ""; };
+  const sides = E.side ? [E.side] : ["U", "D"];
+  const ruleRows = sides.map(sd => Object.keys(bt.rules).map(k => btRow(k, sd)).join("")).join("") + evRow("U") + evRow("D");
+  const EVT = E.events, STATE = {done:"発表済み", now:"<b>発表前後</b>", ahead:"これから"};
+  const evHtml = EVT && EVT.ok ? (EVT.items.length ? `<p class="q" style="margin-top:10px">その日の経済指標（${EVT.currencies.join("・")}、★2以上）</p>
+    <table><tr><th>日本時間</th><th style="text-align:left">指標</th><th>予想</th><th>前回</th><th></th></tr>${EVT.items.map(x => `<tr><td class="mono">${x.jst.split(" ")[1]}</td><td style="text-align:left">${"★".repeat(x.impact)} ${{USD:"米",JPY:"日",EUR:"欧",GBP:"英"}[x.cur]||x.cur} ${x.ja}</td><td class="mono">${x.forecast||"—"}</td><td class="mono">${x.previous||"—"}</td><td>${STATE[x.state]}</td></tr>`).join("")}</table>` : "") : "";
   const R = E.record;
   const recRows = R ? ["go","small","wait"].map(k => { const r = R.by[k]; return `<tr><td>${r.label}</td><td class="mono">${r.days}日</td><td class="mono">${r.filled}</td><td class="mono">${r.filled ? r.win + "/" + r.filled : "—"}</td><td class="mono">${sp(r.total)}</td></tr>`; }).join("") : "";
   const recent = R && R.recent.length ? `<table style="margin-top:6px"><tr><th>日付</th><th>判定</th><th>向き</th><th>結果</th></tr>${R.recent.map(r => `<tr><td>${md(r.date)}</td><td>${{go:"候補",small:"条件付き",wait:"見送り"}[r.d]}</td><td>${SIDE[r.s]} ${fx(r.e)}</td><td class="mono">${r.f ? sp(r.p) + "pip" : "約定せず"}</td></tr>`).join("")}</table>` : "";
@@ -464,14 +476,11 @@ function renderEntry(){
       <div style="font-size:14.5px">${E.summary}</div>
       ${plan}
       ${chk}
+      ${evHtml}
       <details style="margin-top:8px"><summary>この判断の検証（${E.split_date}以降、${bt.days}日）</summary>
-        <table style="margin-top:6px"><tr><th>ルール</th><th>回数</th><th>勝率</th><th>平均pip</th><th>合図なしの日</th><th>評価</th></tr>
-          ${btRow("limit","U","買い・押し目待ち")}${btRow("market","U","買い・朝に成行")}
-          ${btRow("limit","D","売り・戻り待ち")}${btRow("market","D","売り・朝に成行")}
-          ${evRow("market","U","（比較）毎日買い・成行")}${evRow("market","D","（比較）毎日売り・成行")}
-        </table>
+        <table style="margin-top:6px"><tr><th>ルール</th><th>回数</th><th>勝率</th><th>平均pip</th><th>合図なしの日</th><th>評価</th></tr>${ruleRows}</table>
         <div class="note">画面と同じ予想を、その日より前のデータだけで毎日作り直して試した結果です。平均pipは、コスト（${E.cost_pips}pip／回）を引いた1回あたりの損益。「合図なしの日」は、合図が出なかった日に同じルールで入った場合の平均です。合図の日のほうがはっきり良いときだけ「合図に意味あり」とし、エントリー候補を出します。</div>
-        <div class="note">損切りは「10回中1回しか届かない水準」、決済はその日の終値です。日足しか使わないので、同じ日に損切りと利益の両方に届いた日は、損切りとして数えています（実際より不利な側）。</div>
+        <div class="note">損切りは「10回中1回しか届かない水準」、決済は利確か損切りに届かなければ、その日の終値です。直近${bt.hourly_days}日は1時間足で、約定・損切り・利確のどれが先だったかを確かめています。それより前は日足しか使えないので、同じ日に損切りと利確の両方に届いた日は損切りとして数えています（実際より不利な側）。</div>
         ${R ? `<p class="q" style="margin-top:12px">記録開始後の結果（判定ごと）</p>
         <table><tr><th>判定</th><th>日数</th><th>約定</th><th>勝ち</th><th>合計pip</th></tr>${recRows}</table>
         <div class="note">「見送り」の日も、入っていたらどうなったかを記録しています。見送りの日の合計がマイナスなら、見送りは正しく働いています。</div>${recent}` : ""}

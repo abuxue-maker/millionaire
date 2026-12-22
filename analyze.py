@@ -443,6 +443,7 @@ def main():
     ap.add_argument("--stmt", default=os.path.join(root, "statements.json"))
     ap.add_argument("--big-log", default=os.path.join(root, "bigmoves.json"))
     ap.add_argument("--live", default=os.path.join(root, "live.json"))
+    ap.add_argument("--events", default=None, help="経済指標の予定（省略時は events.json）")
     ap.add_argument("--bars", default=None, help="1時間足のファイル（省略時は bars1h_ペア.json）")
     ap.add_argument("--pair", default=None, help="usdjpy / eurjpy / gbpjpy（省略時はデータのファイル名から判断）")
     ap.add_argument("--no-log", action="store_true", help="予測の記録を更新しない")
@@ -486,22 +487,33 @@ def main():
     big = bigmove.analyze_big(dates, closes, highs, lows, stmt["level"], blog, live)
     import entry  # noqa: E402
     pair = a.pair or pair_of(a.data)
+    import timing  # noqa: E402
+    bars_path = a.bars or os.path.join(os.path.dirname(os.path.abspath(a.data)), f"bars1h_{pair}.json")
+    bars = timing.load_bars(bars_path)
     if big.get("available"):
         try:
             big["entry"] = entry.build(dates, closes, highs, lows, big, stmt["level"], pair,
-                                       bigmove.live_usable(live, dates[-1], dt.datetime.now(dt.timezone.utc)))
+                                       bigmove.live_usable(live, dates[-1], dt.datetime.now(dt.timezone.utc)), bars)
         except Exception as e:  # noqa: BLE001  エントリー判断に失敗しても、ほかの表示は続ける
             big["entry"] = {"available": False, "reason": "エントリー判断の計算に失敗しました（" + str(e)[:120] + "）"}
         try:
-            import timing  # noqa: E402
             en = big.get("entry") or {}
-            bars_path = a.bars or os.path.join(os.path.dirname(os.path.abspath(a.data)), f"bars1h_{pair}.json")
-            big["timing"] = timing.analyze_timing(timing.load_bars(bars_path), en.get("side"),
+            big["timing"] = timing.analyze_timing(bars, en.get("side"),
                                                   (en.get("plan") or {}).get("method"),
                                                   entry.COSTS.get(pair, entry.COSTS["usdjpy"]))
             entry.add_timing(en, big["timing"], bigmove.live_usable(live, dates[-1], dt.datetime.now(dt.timezone.utc)))
         except Exception as e:  # noqa: BLE001
             big["timing"] = {"available": False, "reason": "時間帯の分析に失敗しました（" + str(e)[:120] + "）"}
+        try:
+            import events as EV  # noqa: E402
+            lv = bigmove.live_usable(live, dates[-1], dt.datetime.now(dt.timezone.utc))
+            day = lv["date"] if lv else EV.next_business_day(dates[-1])
+            ev_path = a.events or os.path.join(os.path.dirname(os.path.abspath(a.data)), "events.json")
+            entry.add_events(big.get("entry"), EV.day_check(EV.load(ev_path), pair, day, live=bool(lv)))
+        except Exception as e:  # noqa: BLE001
+            en = big.get("entry") or {}
+            if en.get("available"):
+                en["checks"].append(["info", "指標：予定の判定に失敗しました（" + str(e)[:80] + "）。"])
     if not a.no_log:
         blog = bigmove.update_log(blog, dates, closes, highs, lows, big)
         blog = entry.resolve_log(blog, dates, closes, highs, lows, entry.COSTS.get(pair, entry.COSTS["usdjpy"]))

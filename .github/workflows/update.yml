@@ -30,6 +30,7 @@ jobs:
           python -I test_big.py
           python -I test_entry.py
           python -I test_timing.py
+          python -I test_events.py
 
       - name: データ取得
         run: python fetch.py
@@ -41,6 +42,9 @@ jobs:
 
       - name: 財務大臣の発言を取得（失敗しても続行）
         run: python statements.py || true
+
+      - name: 経済指標の予定を取得（3時間に1回まで。失敗しても続行）
+        run: python events.py || true
 
       - name: 分析と予測の記録
         run: python analyze.py
@@ -57,6 +61,7 @@ jobs:
           git add usdjpy.csv source.txt live.json predictions.json bigmoves.json data.json statements.json
           [ -f hourly_usdjpy.json ] && git add hourly_usdjpy.json || true
           [ -f bars1h_usdjpy.json ] && git add bars1h_usdjpy.json || true
+          [ -f events.json ] && git add events.json || true
           [ -f bars1h_eurjpy.json ] && git add bars1h_eurjpy.json || true
           [ -f bars1h_gbpjpy.json ] && git add bars1h_gbpjpy.json || true
           [ -f eurjpy.csv ] && git add eurjpy.csv || true
