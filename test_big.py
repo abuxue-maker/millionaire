@@ -65,6 +65,45 @@ class StatementTests(unittest.TestCase):
         import datetime as dt
         self.assertEqual(S.months_back(dt.date(2027, 1, 5), 2), ["202701", "202612"])
 
+    def test_fx_words_and_intervention_denial(self):
+        # カタカナ直後のドル・レートや、デジタル通貨・暗号通貨には反応しない
+        for text in (
+            "<p>答)コーポレートガバナンスを注視しています。</p>",
+            "<p>答)高いハードルがあり、強い懸念があります。</p>",
+            "<p>答)ミドル層の動向を注視しています。</p>",
+            "<p>答)デジタル通貨の動向を注視しています。</p>",
+            "<p>答)暗号通貨の投機的な動きに懸念があります。</p>",
+        ):
+            self.assertEqual(level_of(text)[0], 0, text)
+        # 為替に関わる語は今までどおり反応する
+        for text, want in (
+            ("<p>答)ドル円の動きを注視しています。</p>", 2),
+            ("<p>答)米ドルの動向を注視しています。</p>", 2),
+            ("<p>答)1ドルの水準を注視しています。</p>", 2),
+            ("<p>答)為替レートを注視しています。</p>", 2),
+            ("<p>答)レートチェックを実施しました。</p>", 4),
+            ("<p>答)通貨の急激な動きを注視しています。</p>", 2),
+        ):
+            self.assertEqual(level_of(text)[0], want, text)
+        # 介入の実施を否定する文では4にしない（為替への言及の1は付いてよい）
+        for text in (
+            "<p>答)為替介入を行った事実はございません。</p>",
+            "<p>答)介入を実施したことはありません。</p>",
+            "<p>答)介入を実施しておりません。</p>",
+            "<p>答)介入は行っていません。</p>",
+        ):
+            lv, hits = level_of(text)
+            self.assertLessEqual(lv, 1, text)
+            self.assertNotIn("介入の実施", hits, text)
+        # 実施した文は今までどおり4
+        for text in (
+            "<p>答)為替介入を実施しました。</p>",
+            "<p>答)介入を行いました。</p>",
+        ):
+            lv, hits = level_of(text)
+            self.assertEqual(lv, 4, text)
+            self.assertIn("介入の実施", hits, text)
+
 
 class BigMoveTests(unittest.TestCase):
     def test_events_by_hand(self):
@@ -163,6 +202,19 @@ class BigMoveTests(unittest.TestCase):
         self.assertTrue(log[0]["C"])                                       # 3日後 101.2
         s = B.record_summary(log, {"A": 0.1, "B": None, "C": 0.3})
         self.assertEqual(s["tiers"]["3"]["days"], 1)
+
+    def test_update_log_keeps_first_entry_and_updates_tier_level(self):
+        d = ["2026-01-05"]
+        c, h, l = [100.0], [None], [None]
+        en1 = {"s": "U", "m": "limit", "e": 99.8, "x": 99.3, "t": None, "d": "go"}
+        en2 = {"s": "U", "m": "limit", "e": 99.8, "x": 99.3, "t": None, "d": "wait"}
+        big1 = {"available": True, "tier": 1, "level": 1, "state": {"vol": "中", "zone": False}, "entry": {"log_row": en1}}
+        big2 = {"available": True, "tier": 2, "level": 3, "state": {"vol": "中", "zone": False}, "entry": {"log_row": en2}}
+        log = B.update_log([], d, c, h, l, big1)
+        log = B.update_log(log, d, c, h, l, big2)
+        self.assertEqual(len(log), 1)
+        self.assertEqual(log[0]["en"], en1)
+        self.assertEqual((log[0]["tier"], log[0]["level"]), (2, 3))
 
 
 class HeadlineTests(unittest.TestCase):
@@ -358,6 +410,12 @@ class FetchCleanTests(unittest.TestCase):
         winter = int(dt.datetime(2024, 12, 9, 0, 0, tzinfo=dt.timezone.utc).timestamp())
         self.assertEqual(fetch.local_day(summer).isoformat(), "2024-07-08")
         self.assertEqual(fetch.local_day(winter).isoformat(), "2024-12-09")
+
+    def test_london_today(self):
+        import datetime as dt
+        import fetch
+        self.assertEqual(fetch.london_today(dt.datetime(2026, 7, 7, 23, 5, tzinfo=dt.timezone.utc)), "2026-07-08")
+        self.assertEqual(fetch.london_today(dt.datetime(2026, 12, 7, 23, 5, tzinfo=dt.timezone.utc)), "2026-12-07")
 
     def test_close_timing_shifts_start_of_day_values(self):
         import fetch

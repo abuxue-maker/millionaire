@@ -516,7 +516,8 @@ def main():
                 en["checks"].append(["info", "指標：予定の判定に失敗しました（" + str(e)[:80] + "）。"])
     if not a.no_log:
         blog = bigmove.update_log(blog, dates, closes, highs, lows, big)
-        blog = entry.resolve_log(blog, dates, closes, highs, lows, entry.COSTS.get(pair, entry.COSTS["usdjpy"]))
+        blog = entry.resolve_log(blog, dates, closes, highs, lows, entry.COSTS.get(pair, entry.COSTS["usdjpy"]),
+                                 hourly=dict(timing.group_days(bars)))
         with open(a.big_log, "w", encoding="utf-8") as f:
             json.dump(blog, f, ensure_ascii=False, separators=(",", ":"))
         if big.get("available"):

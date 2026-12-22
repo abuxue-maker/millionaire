@@ -90,6 +90,22 @@ def trade_hourly(side, method, entry, stop, bars, cost, target=None):
     return sg * (bars[-1][4] - entry) - cost
 
 
+def hourly_result(side, method, lv, bars, cost):
+    """1時間足での取引結果。成行は、前日終値ではなく最初の1時間足の始値で入ったとして計算する。"""
+    entry, stop, _, target = lv
+    if method == "market":
+        if not bars:
+            return None
+        entry = bars[0][1]
+        if side == "U":
+            if entry <= stop + 1e-9 or (target is not None and entry >= target - 1e-9):
+                return None
+        else:
+            if entry >= stop - 1e-9 or (target is not None and entry <= target + 1e-9):
+                return None
+    return trade_hourly(side, method, entry, stop, bars, cost, target)
+
+
 def trade(side, method, entry, stop, H, L, C, cost, target=None):
     """1日の取引の損益（円、コスト込み）。指値が約定しなければ None。
     損切りと利確の両方に届いた日は損切り。指値で入った日は、高値・安値が約定の前か後か分からないので、
@@ -203,7 +219,7 @@ def backtest(closes, highs, lows, probs, rows, cost, dates=None, hourly=None):
                 if lv is None:
                     continue
                 if hb is not None:
-                    x = trade_hourly(sd, m, lv[0], lv[1], hb, cost, lv[3])
+                    x = hourly_result(sd, m, lv, hb, cost)
                 else:
                     x = trade(sd, m, lv[0], lv[1], H, L, C, cost, lv[3])
                 if x is None:
@@ -341,10 +357,10 @@ def decide(side, p, strength, bt, stmt_level, zone, tier, live):
     if live:
         if live["elapsed"] >= LATE:
             blockers.append("当日の残り時間が少ない")
-            checks.append(["ng", f"時間：当日の {live['elapsed'] * 100:.0f}% が経過。残りが少ないため、今日の新規は見送り、次の営業日の判定を待ちます。"])
+            checks.append(["ng", f"時間：当日の {live['elapsed'] * 100:.0f}% が経過。残りが少ないため、今日の新規は見送り、次の営業日の判定を待ちます。", "time"])
         else:
-            checks.append(["ok", f"時間：当日の {live['elapsed'] * 100:.0f}% が経過。"])
-    checks.append(["info", "指標：米雇用統計・CPI・FOMC・日銀会合などの前後（発表30分前〜発表後15分）は、スプレッドが広がるので新規を避けます（この欄は自動では判定していません）。"])
+            checks.append(["ok", f"時間：当日の {live['elapsed'] * 100:.0f}% が経過。", "time"])
+    checks.append(["info", "指標：米雇用統計・CPI・FOMC・日銀会合などの前後（発表30分前〜発表後15分）は、スプレッドが広がるので新規を避けます（この欄は自動では判定していません）。", "event"])
     if g == "verified":
         code = "go"
     elif g == "trend" or (g == "positive" and strength == 2):
@@ -395,6 +411,8 @@ def build(dates, closes, highs, lows, big, stmt_level, pair="usdjpy", live=None,
     zone = bool((big.get("state") or {}).get("zone"))
     code, method, tp, g, checks, summary = decide(side, p, h.get("strength", 0), bt, stmt_level, zone,
                                               big.get("tier", 0), live)
+    base_code, _, _, _, _, base_summary = decide(side, p, h.get("strength", 0), bt, stmt_level, zone,
+                                                 big.get("tier", 0), None)
     c0 = closes[-1]
     hi = [hl["high"]["lo"], hl["high"]["mid"], hl["high"]["hi"]]
     lo = [hl["low"]["lo"], hl["low"]["mid"], hl["low"]["hi"]]
@@ -425,10 +443,14 @@ def build(dates, closes, highs, lows, big, stmt_level, pair="usdjpy", live=None,
     pos = live_position(side, method, plan, live) if plan else None
     if pos and pos["code"] == "broken" and code != "wait":
         code, summary = "wait", "見送りです（今日すでに損切りの水準に届いています）。"
+    base = {"code": base_code, "summary": base_summary}
+    if pos and pos["code"] == "broken" and base_code != "wait":
+        base = {"code": "wait", "summary": "見送りです（今日すでに損切りの水準に届いています）。"}
     log_row = None
     if plan:
-        log_row = {"s": side, "m": method, "e": plan["entry"], "x": plan["stop"], "t": plan["target"], "d": code}
+        log_row = {"s": side, "m": method, "e": plan["entry"], "x": plan["stop"], "t": plan["target"], "d": base_code}
     return {"available": True, "code": code, "label": DECISION_LABEL[code], "summary": summary,
+            "base": base,
             "side": side, "p_up": p, "grade": g, "checks": checks, "plan": plan, "position": pos,
             "backtest": bt, "split_date": dates[bt["from"]] if bt.get("from") is not None else None,
             "cost": cost, "cost_pips": pips(cost), "pair": pair, "pair_name": PAIR_NAMES.get(pair, pair),
@@ -448,7 +470,7 @@ def add_timing(en, tm, live):
             rows.append(["ok" if adv.get("best") is not None else "info", "時間帯：" + adv["text"]])
         if live and tm.get("now_danger"):
             rows.append(["warn", f"いまは荒れやすい時間帯です（日本時間 {tm['now_h']}時台、ふだんの約{tm['now_ratio']}倍の値幅）。"
-                                 "新規は、この時間が過ぎて落ち着いてからにします。"])
+                                 "新規は、この時間が過ぎて落ち着いてからにします。", "hour"])
     checks = en["checks"]
     at = len(checks) - 1 if checks and checks[-1][0] == "info" and checks[-1][1].startswith("指標") else len(checks)
     en["checks"] = checks[:at] + rows + checks[at:]
@@ -459,8 +481,6 @@ def _set_code(en, code, summary=None):
     en["code"], en["label"] = code, DECISION_LABEL[code]
     if summary:
         en["summary"] = summary
-    if en.get("log_row"):
-        en["log_row"]["d"] = code
 
 
 def add_events(en, chk):
@@ -477,30 +497,33 @@ def add_events(en, chk):
     mid_txt = ("（★2: " + "、".join(EV.describe(e) for e in mid[:4]) + "）") if mid else ""
     st = chk.get("state")
     if st == "unknown":
-        checks.append(["info", f"指標：予定を取得できていません（{chk.get('reason', '')}）。発表30分前〜発表後15分の新規は避けてください。"])
+        checks.append(["info", f"指標：予定を取得できていません（{chk.get('reason', '')}）。発表30分前〜発表後15分の新規は避けてください。", "event"])
     elif st == "blackout":
         now_e = [e for e in high if e["state"] == "now"]
         checks.append(["ng", "指標：いまは重要指標の発表前後です（" + "、".join(EV.describe(e) for e in now_e)
-                       + "）。発表の15分後までは、新規は見送ります。"])
+                       + "）。発表の15分後までは、新規は見送ります。", "event"])
         if en["code"] != "wait":
             _set_code(en, "wait", "見送りです（重要指標の発表前後）。")
     elif st == "ahead":
         ahead = [e for e in high if e["state"] == "ahead"]
         checks.append(["warn", "指標：終値までに重要指標があります（" + "、".join(EV.describe(e) for e in ahead)
-                       + f"）{mid_txt}。発表で損切りまで一気に動き、滑ることもあるので、数量を半分にするか、発表の30分前に手じまいします。"])
+                       + f"）{mid_txt}。発表で損切りまで一気に動き、滑ることもあるので、数量を半分にするか、発表の30分前に手じまいします。", "event"])
         en["half"] = True
         if en["code"] == "go":
             _set_code(en, "small", en["summary"] + "終値までに重要指標があるため、数量は半分にします。")
     else:
-        checks.append(["ok", f"指標：{span}に、{curs}の重要指標（★3）はありません{mid_txt}。"])
+        checks.append(["ok", f"指標：{span}に、{curs}の重要指標（★3）はありません{mid_txt}。", "event"])
+    if st != "unknown" and high and en.get("log_row") and en["log_row"].get("d") == "go":
+        en["log_row"]["d"] = "small"
     en["checks"] = checks
     en["events"] = chk
     return en
 
 
 # ---------------------------------------------------------------- 記録（毎日の判断と答え合わせ）
-def resolve_log(log, dates, closes, highs, lows, cost):
+def resolve_log(log, dates, closes, highs, lows, cost, hourly=None):
     pos = {d: i for i, d in enumerate(dates)}
+    hourly = hourly or {}
     for e in log:
         en = e.get("en")
         if not en or e.get("enr") is not None:
@@ -508,7 +531,11 @@ def resolve_log(log, dates, closes, highs, lows, cost):
         i = pos.get(e["date"])
         if i is None or i + 1 >= len(dates) or highs[i + 1] is None or lows[i + 1] is None:
             continue
-        x = trade(en["s"], en["m"], en["e"], en["x"], highs[i + 1], lows[i + 1], closes[i + 1], cost, en.get("t"))
+        hb = hourly.get(dates[i + 1])
+        if hb:
+            x = hourly_result(en["s"], en["m"], (en["e"], en["x"], None, en.get("t")), hb, cost)
+        else:
+            x = trade(en["s"], en["m"], en["e"], en["x"], highs[i + 1], lows[i + 1], closes[i + 1], cost, en.get("t"))
         e["enr"] = {"f": x is not None, "p": None if x is None else pips(x)}
     return log
 
