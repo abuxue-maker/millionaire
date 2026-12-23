@@ -314,11 +314,35 @@ def save_bars(path, bars):
         f.write("[\n" + ",\n".join(json.dumps(b, separators=(",", ":")) for b in bars) + "\n]\n")
 
 
+LIVE_BAR_GAP = 2 * 3600     # 1時間足の最後がこれより古ければ、現在値の高値・安値の計算に使わない（秒）
+
+
+def fix_live_range(live, data, max_range):
+    """現在値の「ここまでの高値・安値」を、その日（ロンドンの1日）の1時間足から計算し直す。
+    Yahooの1日の高値・安値は、区切りがロンドンの1日と違う（日の終わりの1時間に数え直される。
+    前日の最後の1時間や、週明け前の値が混ざる）。使える1時間足がなければ、元の値のままにする。"""
+    if not live.get("ok"):
+        return
+    q = data["indicators"]["quote"][0]
+    now_ts = dt.datetime.strptime(live["time"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
+    bars = []
+    for t, h, l in zip(data.get("timestamp") or [], q.get("high") or [], q.get("low") or []):
+        if None in (t, h, l) or local_day(t).isoformat() != live["date"]:
+            continue
+        if 50 < l <= h < 300 and h - l <= max_range / 3:
+            bars.append((t, float(h), float(l)))
+    if not bars or now_ts - max(b[0] for b in bars) > LIVE_BAR_GAP:
+        return
+    live["high"] = round(max([live["price"]] + [b[1] for b in bars]), 4)
+    live["low"] = round(min([live["price"]] + [b[2] for b in bars]), 4)
+
+
 def from_yahoo_hourly(pair, today, now_ts=None):
-    """(ロンドンの1日ごとの日足, 確定した1時間足の一覧) を返す。"""
+    """(ロンドンの1日ごとの日足, 確定した1時間足の一覧) を返す。現在値の高値・安値（LIVE）も、1時間足で直す。"""
     url = YAHOO_HOURLY.format(yahoo=PAIRS[pair]["yahoo"])
     res = json.loads(http_get(url))["chart"]["result"][0]
     now_ts = now_ts if now_ts is not None else dt.datetime.now(dt.timezone.utc).timestamp()
+    fix_live_range(LIVE, res, PAIRS[pair]["max_range"])
     return hourly_days(res, today), hourly_bars(res, now_ts, PAIRS[pair]["max_range"])
 
 

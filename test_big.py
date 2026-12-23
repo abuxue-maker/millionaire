@@ -378,6 +378,37 @@ class TwoDayAndLiveTests(unittest.TestCase):
 
 
 class FetchLiveTests(unittest.TestCase):
+    def test_live_range_uses_london_day_bars(self):
+        import datetime as dt
+        import fetch
+
+        def ts(d, h, m=0):
+            return int(dt.datetime(2026, 12, d, h, m, tzinfo=dt.timezone.utc).timestamp())
+
+        def data(bars):
+            return {"timestamp": [b[0] for b in bars],
+                    "indicators": {"quote": [{"high": [b[1] for b in bars], "low": [b[2] for b in bars]}]}}
+
+        def live(time, price, high, low):
+            return {"ok": True, "date": "2026-12-22", "price": price, "high": high, "low": low, "time": time}
+        bars = [(ts(21, 23), 162.5, 160.0),                # 前日の最後の1時間は使わない
+                (ts(22, 0), 161.80, 161.60), (ts(22, 9), 161.70, 161.36), (ts(22, 12), None, None),
+                (ts(22, 13), 190.0, 161.0),                # ありえない幅は使わない
+                (ts(22, 22), 161.66, 161.60), (ts(22, 23, 20), 161.65, 161.58)]
+        lv = live("2026-12-22T23:20:32Z", 161.62, 161.655, 161.577)       # 数え直されて狭くなった値
+        fetch.fix_live_range(lv, data(bars), 15.0)
+        self.assertEqual((lv["high"], lv["low"]), (161.80, 161.36))
+        lv = live("2026-12-22T00:10:00Z", 161.85, 162.5, 160.0)           # 前日の値が混ざった高値・安値
+        fetch.fix_live_range(lv, data(bars[:2]), 15.0)
+        self.assertEqual((lv["high"], lv["low"]), (161.85, 161.60))       # 現在値は必ず範囲に入る
+        for old in ([], bars[:3]):                                        # 1時間足がない・古いときは、元のまま
+            lv = live("2026-12-22T23:20:32Z", 161.62, 161.655, 161.577)
+            fetch.fix_live_range(lv, data(old), 15.0)
+            self.assertEqual((lv["high"], lv["low"]), (161.655, 161.577))
+        empty = {}
+        fetch.fix_live_range(empty, data(bars), 15.0)
+        self.assertEqual(empty, {})
+
     def test_yahoo_live_parsing(self):
         import datetime as dt
         import json
