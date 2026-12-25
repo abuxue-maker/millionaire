@@ -521,7 +521,10 @@ def headline(closes, idx, cell, v5, zone, cuts, highs=None, lows=None, live=None
                             next_day = EV.next_business_day(live["date"])
                             r_ser = rt_data.get("r")
                             r_last = r_ser[-1] if r_ser else None
-                            ctx = RT.live_ctx(bars, live["date"], next_day, x_now, r_last, s_now, majors)
+                            ctx = RT.live_ctx(
+                                bars, live["date"], next_day, x_now, r_last, s_now, majors,
+                                cur=live.get("hour_range"),
+                            )
                             if rt_res["adopted_dir"]:
                                 new_p1 = RT.prob_up(p_up, live["price"], c0, s_now, x_now, rt_res["tab_dir"], ctx)
                                 new_day2 = two_day(cn, up / tot, s, new_p1, lam)

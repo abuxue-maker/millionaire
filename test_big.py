@@ -490,6 +490,51 @@ class FetchLiveTests(unittest.TestCase):
         fetch.fix_live_range(empty, data(bars), 15.0)
         self.assertEqual(empty, {})
 
+    def test_fix_live_range_sets_hour_range(self):
+        import datetime as dt
+        import fetch
+
+        def ts(d, h, m=0):
+            return int(dt.datetime(2026, 12, d, h, m, tzinfo=dt.timezone.utc).timestamp())
+
+        def data(bars):
+            return {"timestamp": [b[0] for b in bars],
+                    "indicators": {"quote": [{"high": [b[1] for b in bars], "low": [b[2] for b in bars]}]}}
+
+        def live(time, price, high=162.0, low=161.0):
+            return {"ok": True, "date": "2026-12-22", "price": price, "high": high, "low": low, "time": time}
+
+        # 1時間足: 現在時刻と同じ1時間（13時台）の足と現在値から hour_range を入れる
+        bars_1h = [(ts(22, 12, 0), 162.20, 161.10), (ts(22, 13, 0), 161.75, 161.40)]
+        lv = live("2026-12-22T13:25:00Z", 161.80)
+        fetch.fix_live_range(lv, data(bars_1h), 15.0)
+        self.assertEqual(lv["hour_range"], 0.4)            # max(161.75, 161.80) - min(161.40, 161.80)
+
+        # 5分足: 同じ1時間（13時台）の複数の足をまとめて hour_range を入れる（12時台は混ぜない）
+        bars_5m = [
+            (ts(22, 12, 55), 162.50, 161.00),
+            (ts(22, 13, 0), 161.50, 161.30),
+            (ts(22, 13, 5), 161.65, 161.40),
+            (ts(22, 13, 10), 161.55, 161.20),
+            (ts(22, 13, 20), 161.45, 161.35),
+        ]
+        lv5 = live("2026-12-22T13:25:00Z", 161.70)
+        fetch.fix_live_range(lv5, data(bars_5m), 15.0)
+        self.assertEqual(lv5["hour_range"], 0.5)           # max(161.65, 161.70) - min(161.20, 161.70)
+
+        # 該当する1時間の足がないとき（直前の12時台の足だけ）は hour_range を入れない
+        bars_prev = [(ts(22, 12, 0), 161.70, 161.30)]
+        lv_none = live("2026-12-22T13:05:00Z", 161.50)
+        fetch.fix_live_range(lv_none, data(bars_prev), 15.0)
+        self.assertEqual((lv_none["high"], lv_none["low"]), (161.70, 161.30))
+        self.assertNotIn("hour_range", lv_none)
+
+        # 足がない・古いときは途中で戻るので hour_range を入れない
+        for old in ([], [(ts(22, 10, 0), 161.70, 161.30)]):
+            lv_old = live("2026-12-22T13:25:00Z", 161.50)
+            fetch.fix_live_range(lv_old, data(old), 15.0)
+            self.assertNotIn("hour_range", lv_old)
+
     def test_hourly_days_borrows_next_day_open_when_late_bars_missing(self):
         import datetime as dt
         import fetch

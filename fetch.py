@@ -353,9 +353,10 @@ LIVE_BAR_GAP = 2 * 3600     # 1時間足の最後がこれより古ければ、�
 
 
 def fix_live_range(live, data, max_range):
-    """現在値の「ここまでの高値・安値」を、その日（ロンドンの1日）の1時間足から計算し直す。
+    """現在値の「ここまでの高値・安値」を、その日（ロンドンの1日）の足（1時間足・5分足）から計算し直す。
     Yahooの1日の高値・安値は、区切りがロンドンの1日と違う（日の終わりの1時間に数え直される。
-    前日の最後の1時間や、週明け前の値が混ざる）。使える1時間足がなければ、元の値のままにする。"""
+    前日の最後の1時間や、週明け前の値が混ざる）。使える足がなければ、元の値のままにする。
+    現在時刻と同じ1時間の足があれば、その1時間の値幅（現在値を含む）も live["hour_range"] に入れる。"""
     if not live.get("ok"):
         return
     q = data["indicators"]["quote"][0]
@@ -370,6 +371,13 @@ def fix_live_range(live, data, max_range):
         return
     live["high"] = round(max([live["price"]] + [b[1] for b in bars]), 4)
     live["low"] = round(min([live["price"]] + [b[2] for b in bars]), 4)
+    cur_h = int(now_ts) // 3600
+    hbars = [b for b in bars if int(b[0]) // 3600 == cur_h]
+    if hbars:
+        live["hour_range"] = round(
+            max([live["price"]] + [b[1] for b in hbars]) - min([live["price"]] + [b[2] for b in hbars]),
+            4,
+        )
 
 
 def from_yahoo_live(pair="usdjpy"):

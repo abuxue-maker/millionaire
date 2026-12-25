@@ -6,6 +6,9 @@
 いまの値と残り時間から、当日の上下の確率と当日・翌日の高値・安値を計算する。
 さらに、その日のここまでの値幅・曜日・前日の値幅と、大きな経済指標の予定が残っているかで、
 範囲と確率のばらつきを補正する方式もあわせて検証する。
+学習と検証はロンドンの各正時（0〜23時）で行うが、実際の予測は時刻の途中でも計算する。
+時刻の途中では、23時台は残り時間に合わせて幅を縮め、進行中の1時間の値幅があれば補正に取り入れ、
+4時間ごとの係数の区切り付近では前後の係数をなめらかにつなぐ（正時ちょうどでは従来と同一）。
 
 検証ルール:
   時間順に並べた日の前半で学び、後半で旧方式と比べる（学習に使った日は検証に使わない）。
@@ -42,6 +45,11 @@ ADJ_RIDGE_EVENT = 0.002               # 大きな経済指標の係数を抑え�
 ADJ_CLIP = 1.2                        # 補正の対数の上限（約3.3倍まで）
 ADJ_RATIO_LO, ADJ_RATIO_HI = 0.2, 5.0 # 値幅の比の上下限
 ADJ_WEEKDAYS = (0, 2, 3, 4)           # 曜日（月・水・木・金。火曜が基準）
+
+# ◯時ちょうど以外の時刻での調整
+CUR_POW = 0.5                         # 進行中の1時間の「ふだんの値幅」を、経過した割合の何乗で見積もるか
+CUR_MIN = 0.1                         # 進行中の1時間の経過がこの割合未満なら、その足は使わない
+END_LEFT_MIN = 0.02                   # 23時台の残り時間の下限（時間）。0 で割らないため
 
 _ND = NormalDist()
 _SQRT2 = math.sqrt(2.0)
@@ -159,8 +167,8 @@ def collect(dates, closes, highs, lows, bars, scale, r=None, majors=None):
     return rows
 
 
-def live_ctx(bars, day, next_day, x, r_last, s, majors=None):
-    """進行中の日の状況（ctx）を作る。x 時以降のバーは使わない。"""
+def live_ctx(bars, day, next_day, x, r_last, s, majors=None, cur=None):
+    """進行中の日の状況（ctx）を作る。x 時以降のバーは使わない。cur は進行中の1時間の値幅（円）。"""
     tz = TM._london()
     f = int(x)
     hb = []
@@ -180,12 +188,16 @@ def live_ctx(bars, day, next_day, x, r_last, s, majors=None):
     ev = [day_ev.get(k, -1) for k in MJ.KINDS]
     next_ev = (maj.get(next_day) or {}) if next_day else {}
     ev2 = [1.0 if k in next_ev else 0.0 for k in MJ.KINDS]
-    return {"s": s, "hr": hr_map, "r1": r1, "wd": wd, "ev": ev, "ev2": ev2}
+    ctx = {"s": s, "hr": hr_map, "r1": r1, "wd": wd, "ev": ev, "ev2": ev2}
+    if isinstance(cur, (int, float)) and not isinstance(cur, bool) and math.isfinite(cur) and cur >= 0.0:
+        ctx["cur"] = float(cur)
+    return ctx
 
 
 # ---------------------------------------------------------------- 2. 補正の特徴量と倍率
-def _ratio(ctx, pf, a, b):
-    """時刻 a 以上 b 未満で、ctx["hr"] にある時だけを足して、ふだんとの値幅の比の対数を返す。"""
+def _ratio(ctx, pf, a, b, frac=0.0):
+    """時刻 a 以上 b 未満で、ctx["hr"] にある時だけを足して、ふだんとの値幅の比の対数を返す。
+    frac > 0 のときは、進行中の時刻 b の値幅（ctx["cur"]）も経過割合に応じて加える。"""
     s = ctx["s"]
     if s is None or s <= 0:
         return 0.0
@@ -196,6 +208,9 @@ def _ratio(ctx, pf, a, b):
         if h in hr:
             num += hr[h]
             den += pf[h]
+    if frac > 0.0:
+        num += ctx["cur"]
+        den += pf[b] * (frac ** CUR_POW)
     denom = s * den
     if denom <= 0.0:
         return 0.0
@@ -205,11 +220,13 @@ def _ratio(ctx, pf, a, b):
 def _feat(ctx, pf, x, two):
     """時刻 x までの状況から特徴量の並びを作る（x 時以降のバーは見ない）。"""
     f = int(x)
+    t = x - f
+    frac = t if (t >= CUR_MIN and 1 <= f <= 23 and "cur" in ctx) else 0.0
     wd = ctx["wd"]
     fv = [
         1.0,
-        _ratio(ctx, pf, 0, f),
-        _ratio(ctx, pf, max(0, f - ADJ_RECENT), f),
+        _ratio(ctx, pf, 0, f, frac),
+        _ratio(ctx, pf, max(0, f - ADJ_RECENT), f, frac),
     ]
     for w in ADJ_WEEKDAYS:
         fv.append(1.0 if wd == w else 0.0)
@@ -222,15 +239,24 @@ def _feat(ctx, pf, x, two):
 
 
 def mult(tab, ctx, x, two=0):
-    """補正の倍率を返す。補正なし・ctx なし・係数なしなら 1.0。"""
+    """補正の倍率を返す。補正なし・ctx なし・係数なしなら 1.0。
+    4時間区切りの末尾の時間帯では、途中の時刻に応じて次の区切りの係数となめらかにつなぐ。"""
     if not tab or "b" not in tab or ctx is None:
         return 1.0
-    bi = min(max(int(x), 0), 23) // ADJ_BLOCK
-    coef = tab["b"].get((1 if two else 0, bi))
+    f = int(x)
+    t = x - f
+    two_k = 1 if two else 0
+    bi = min(max(f, 0), 23) // ADJ_BLOCK
+    coef = tab["b"].get((two_k, bi))
     if not coef:
         return 1.0
     fv = _feat(ctx, tab["pf"], x, two)
     dot = sum(c * v for c, v in zip(coef, fv))
+    if t > 0.0 and f % ADJ_BLOCK == ADJ_BLOCK - 1 and 0 <= f < 23:
+        coef2 = tab["b"].get((two_k, bi + 1))
+        if coef2:
+            dot2 = sum(c * v for c, v in zip(coef2, fv))
+            dot = (1.0 - t) * dot + t * dot2
     return math.exp(_clip(dot, -ADJ_CLIP, ADJ_CLIP))
 
 
@@ -376,7 +402,9 @@ def fit_adj(rows):
 
 # ---------------------------------------------------------------- 4. 補間・確率・高安
 def params(table, x):
-    """経過時間 x（0〜24の小数）の値を、前後の h の間で直線的に補間する。表の端より外は端の値。"""
+    """経過時間 x（0〜24の小数）の値を、前後の h の間で直線的に補間する。
+    表の最後の時刻が 23 で x > 23 のときは、残り時間の平方根に合わせて sg・u・d を縮める
+    （u2・d2 は 23時の値のまま）。それ以外の端より外は端の値。"""
     if not table:
         return None
     hours = table["hours"] if "hours" in table else table
@@ -388,7 +416,17 @@ def params(table, x):
     if x <= hs[0]:
         return dict(hours[hs[0]])
     if x >= hs[-1]:
-        return dict(hours[hs[-1]])
+        a = hours[hs[-1]]
+        if hs[-1] == 23 and x > 23:
+            g = math.sqrt(max(END_LEFT_MIN, 24.0 - min(x, 24.0)))
+            return {
+                "sg": a["sg"] * g,
+                "u": [v * g for v in a["u"]],
+                "d": [v * g for v in a["d"]],
+                "u2": list(a["u2"]) if a.get("u2") is not None else None,
+                "d2": list(a["d2"]) if a.get("d2") is not None else None,
+            }
+        return dict(a)
     idx = bisect.bisect_right(hs, x) - 1
     h0, h1 = hs[idx], hs[idx + 1]
     t = (x - h0) / (h1 - h0)

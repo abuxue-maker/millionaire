@@ -360,6 +360,93 @@ class RealtimeCoreTests(unittest.TestCase):
         self.assertEqual(res["tab_dir"], res["tab"])
         self.assertEqual(res["tab_range"], res["tab"])
 
+    def test_params_23h_shrinks_and_preserves_table(self):
+        self.assertIn(23, self.tab["hours"])
+        orig_23 = copy.deepcopy(self.tab["hours"][23])
+        xs = (23.0, 23.5, 23.9, 24.0)
+        ps = [RT.params(self.tab, x) for x in xs]
+        # sg・u・d（の大きさ）が 23.0 → 23.5 → 23.9 → 24.0 と小さくなり、0 より大きい
+        for a, b in zip(ps, ps[1:]):
+            self.assertGreater(a["sg"], b["sg"])
+            for m in range(3):
+                self.assertGreater(a["u"][m], b["u"][m])
+                self.assertGreater(abs(a["d"][m]), abs(b["d"][m]))
+        self.assertGreater(ps[-1]["sg"], 0.0)
+        for m in range(3):
+            self.assertGreater(ps[-1]["u"][m], 0.0)
+            self.assertGreater(abs(ps[-1]["d"][m]), 0.0)
+            self.assertLess(ps[-1]["d"][m], 0.0)
+        # u2・d2 は 23時の値のまま
+        for p in ps:
+            self.assertEqual(p["u2"], orig_23["u2"])
+            self.assertEqual(p["d2"], orig_23["d2"])
+        # 返り値を書き換えても、もとの表は書き換わっていない
+        ps[1]["u"][0] = 999.0
+        ps[1]["d"][0] = -999.0
+        ps[1]["u2"][0] = 999.0
+        ps[1]["d2"][0] = -999.0
+        self.assertEqual(self.tab["hours"][23], orig_23)
+        # prob_up は、値が前日終値より上のとき 23.9 のほうが 23.0 より大きい
+        c0, s = 150.0, 1.0
+        self.assertGreater(
+            RT.prob_up(0.5, c0 + 0.1, c0, s, 23.9, self.tab),
+            RT.prob_up(0.5, c0 + 0.1, c0, s, 23.0, self.tab),
+        )
+
+    def test_cur_bar_in_feat_and_mult(self):
+        pf = [0.05] * 24
+        # 特徴量1（今日全体の値幅比）と特徴量2（直近3時間の値幅比）に正の係数を持つ表
+        coef0 = [0.0, 0.3, 0.2] + [0.0] * 9
+        tab = {"pf": pf, "b": {(0, bi): list(coef0) for bi in range(6)}}
+        base_ctx = {
+            "s": 1.0,
+            "hr": {h: 0.05 for h in range(13)},
+            "r1": 0.0,
+            "wd": 1,
+            "ev": [-1] * 4,
+            "ev2": [0.0] * 4,
+        }
+        ctx_small = {**base_ctx, "cur": 0.01}
+        ctx_mid = {**base_ctx, "cur": 0.05}
+        ctx_big = {**base_ctx, "cur": 0.25}
+        # cur が大きいほど mult(x=13.5) が大きくなる
+        m_small = RT.mult(tab, ctx_small, 13.5, 0)
+        m_mid = RT.mult(tab, ctx_mid, 13.5, 0)
+        m_big = RT.mult(tab, ctx_big, 13.5, 0)
+        self.assertLess(m_small, m_mid)
+        self.assertLess(m_mid, m_big)
+        # 整数の x=13.0、t < CUR_MIN の x=13.05、x=0.5 では cur の有無で _feat と mult が完全に同じ
+        for x in (13.0, 13.05, 0.5):
+            self.assertEqual(RT._feat(base_ctx, pf, x, 0), RT._feat(ctx_big, pf, x, 0))
+            self.assertEqual(RT.mult(tab, base_ctx, x, 0), RT.mult(tab, ctx_big, x, 0))
+        self.assertEqual(
+            RT.mult(self.tab_adj, base_ctx, 13.0, 0),
+            RT.mult(self.tab_adj, ctx_big, 13.0, 0),
+        )
+        # live_ctx の cur 引数（0以上のみ入り、None・負・NaN はキーを入れない）
+        day = self.dates[-1]
+        c_ok = RT.live_ctx(self.bars, day, None, 13.5, self.r[-2], 1.0, None, cur=0.25)
+        self.assertEqual(c_ok["cur"], 0.25)
+        c_zero = RT.live_ctx(self.bars, day, None, 13.5, self.r[-2], 1.0, None, cur=0.0)
+        self.assertEqual(c_zero["cur"], 0.0)
+        for bad in (None, -0.1, float("nan")):
+            c_bad = RT.live_ctx(self.bars, day, None, 13.5, self.r[-2], 1.0, None, cur=bad)
+            self.assertNotIn("cur", c_bad)
+
+    def test_mult_smooth_across_block_boundary(self):
+        pf = [0.05] * 24
+        # 切片だけの係数（区切り0は 0.0、区切り1は 0.6）
+        b = {
+            (0, 0): [0.0] + [0.0] * 11,
+            (0, 1): [0.6] + [0.0] * 11,
+        }
+        tab = {"pf": pf, "b": b}
+        ctx = {"s": 1.0, "hr": {}, "r1": 0.0, "wd": 1, "ev": [-1] * 4, "ev2": [0.0] * 4}
+        self.assertAlmostEqual(RT.mult(tab, ctx, 3.0, 0), math.exp(0.0), places=6)
+        self.assertAlmostEqual(RT.mult(tab, ctx, 3.5, 0), math.exp(0.3), places=6)
+        self.assertAlmostEqual(RT.mult(tab, ctx, 3.999, 0), RT.mult(tab, ctx, 4.0, 0), places=2)
+        self.assertAlmostEqual(RT.mult(tab, ctx, 4.0, 0), math.exp(0.6), places=6)
+
 
 class RealtimeIntegrationTests(unittest.TestCase):
     @classmethod
