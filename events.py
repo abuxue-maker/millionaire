@@ -31,22 +31,25 @@ BEFORE_MIN, AFTER_MIN = 30, 15
 IMPACT = {"high": 3, "medium": 2, "low": 1, "holiday": 0, "non-economic": 0}
 PAIR_CUR = {"usdjpy": ("USD", "JPY"), "eurjpy": ("EUR", "JPY"), "gbpjpy": ("GBP", "JPY")}
 CUR_JA = {"USD": "米", "JPY": "日", "EUR": "欧", "GBP": "英"}
-# 英語の指標名を、よく使う日本語の呼び方にする（含まれる語で判断。上から順に見る）
+# 英語の指標名を、よく使う日本語の呼び方にする（含まれる語で判断。上から順に見る。長い語を先に置く）
 TITLE_JA = [
     ("Non-Farm Employment Change", "雇用統計（非農業部門雇用者数）"), ("Unemployment Rate", "失業率"),
-    ("Average Hourly Earnings", "平均時給"), ("Core CPI", "消費者物価指数（コア）"), ("CPI", "消費者物価指数"),
+    ("Average Hourly Earnings", "平均時給"),
+    ("Tokyo Core CPI", "東京都区部CPI（コア）"), ("National Core CPI", "全国消費者物価指数（コア）"),
+    ("BOJ Core CPI", "日銀版の消費者物価指数（コア）"), ("Core CPI", "消費者物価指数（コア）"), ("CPI", "消費者物価指数"),
     ("Core PCE", "PCEデフレーター（コア）"), ("Core PPI", "生産者物価指数（コア）"), ("PPI", "生産者物価指数"),
     ("Core Retail Sales", "小売売上高（自動車除くコア）"), ("Retail Sales", "小売売上高"),
     ("FOMC Statement", "FOMC声明"), ("FOMC Press Conference", "FOMC議長会見"), ("FOMC Meeting Minutes", "FOMC議事録"),
     ("Federal Funds Rate", "米政策金利（FOMC）"), ("BOJ Policy Rate", "日銀政策金利"), ("Monetary Policy Statement", "金融政策声明"),
     ("BOJ Press Conference", "日銀総裁会見"), ("Main Refinancing Rate", "ECB政策金利"), ("ECB Press Conference", "ECB総裁会見"),
     ("Official Bank Rate", "英中銀政策金利"), ("Fed Chair", "FRB議長発言"), ("BOJ Gov", "日銀総裁発言"),
+    ("GDP Price Index", "GDPデフレーター"),
     ("Advance GDP", "GDP（速報）"), ("Prelim GDP", "GDP（改定）"), ("Final GDP", "GDP（確定）"), ("GDP", "GDP"),
     ("ISM Manufacturing PMI", "ISM製造業景況指数"), ("ISM Services PMI", "ISM非製造業景況指数"),
     ("Flash Manufacturing PMI", "製造業PMI（速報）"), ("Flash Services PMI", "サービス業PMI（速報）"),
     ("JOLTS Job Openings", "JOLTS求人件数"), ("ADP Non-Farm Employment Change", "ADP雇用統計"),
     ("Unemployment Claims", "新規失業保険申請件数"), ("Capacity Utilization Rate", "設備稼働率"),
-    ("Industrial Production", "鉱工業生産"), ("Durable Goods Orders", "耐久財受注"), ("Tokyo Core CPI", "東京都区部CPI（コア）"),
+    ("Industrial Production", "鉱工業生産"), ("Durable Goods Orders", "耐久財受注"),
     ("Tankan", "日銀短観"), ("Consumer Confidence", "消費者信頼感指数"), ("Prelim UoM Consumer Sentiment", "ミシガン大消費者信頼感（速報）"),
 ]
 

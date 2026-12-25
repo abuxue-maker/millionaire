@@ -27,7 +27,7 @@
 5. Actions タブ → 左の「update」→「Run workflow」で一度手動実行する。成功すると、乱数のサンプルが実データに置き換わる。
 6. Pages のURLをiPhoneのSafariで開き、「ホーム画面に追加」する。
 
-以後、月〜土の日本時間 9:30・13:30・17:30 に自動更新されます。
+以後、月〜金（世界標準時）は毎時5分ごろ、土曜は日本時間 9:05 ごろに1回、自動更新されます（GitHub の混雑で遅れたり、数時間あいたりすることがあります）。
 
 ## 手元の Mac だけで更新する
 - Finder で `更新.command` をダブルクリックすると、最新データを取得してブラウザで画面が開きます。
@@ -131,4 +131,4 @@
 - `local.py` : 手元の Mac だけでデータを取得・分析し、画面を開くサーバー（`local/` フォルダ内で実行）
 - `更新.command` : Finder からダブルクリックで `local.py` を開くスクリプト
 - `test_local.py` : `local.py` のテスト（`python -I test_local.py`）
-- `test_analyze.py`, `test_big.py`, `test_entry.py`, `test_timing.py`, `test_events.py`, `test_realtime.py`, `sample.py` : テスト（`python -I test_analyze.py`）
+- `test_analyze.py`, `test_big.py`, `test_entry.py`, `test_timing.py`, `test_events.py`, `test_pairs.py`, `test_realtime.py`, `sample.py` : テスト（`python -I test_analyze.py`）

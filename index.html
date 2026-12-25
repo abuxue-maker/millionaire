@@ -400,7 +400,7 @@ function applyClock(E, T, now){
     const high = items.filter(e => e.impact >= 3);
     const nowE = high.filter(e => e.state === "now");
     const aheadE = high.filter(e => e.state === "ahead");
-    const desc = (e) => `${e.jst} ${CUR_JA[e.cur] || e.cur} ${e.ja}`;
+    const desc = (e) => `${e.jst} ${CUR_JA[e.cur] || e.cur} ${e.ja || e.title || ""}`;
     if (nowE.length) {
       checks.push(["ng", `指標：いまは重要指標の発表前後です（${nowE.map(desc).join("、")}）。発表の15分後までは、新規は見送ります。`]);
       if (code !== "wait") {
@@ -510,7 +510,7 @@ function renderHead(){
   }
   const rhh = rh && (rh.all.n || rh.last30.n) ? `<p class="q" style="margin-top:12px">直近30日の予想と実際（当日の高値・安値）</p><div class="note" style="margin:0">${hlTxt(rh.last30)}<br>全期間：${hlTxt(rh.all)}</div><div class="note">「範囲内」は、10回中8回の範囲に実際の値が入った回数です。80%前後なら、範囲が正確です。</div>` : "";
   const ec = applyClock(D.big && D.big.entry, D.big && D.big.timing, Date.now());
-  const staleBar = ec && ec.stale && ec.events && ec.events.day ? `<div class="banner">この予想は ${mdDay(ec.events.day)} の分です。新しい日の予想は、次の更新で出ます。</div>` : "";
+  const staleBar = ec && ec.stale && ec.events && ec.events.day ? `<div class="banner">この予想は ${esc(mdDay(ec.events.day))} の分です。新しい日の予想は、次の更新で出ます。</div>` : "";
   let liveBar;
   if (live){
     const rawAgo = Math.round((Date.now() - Date.parse(live.time)) / 60000);
@@ -596,7 +596,7 @@ function renderEntry(){
   const raw = D.big && D.big.entry, el = $("entry");
   if (!raw){ el.innerHTML = ""; return; }
   const E = applyClock(raw, D.big && D.big.timing, Date.now());
-  if (!E.available){ el.innerHTML = `<div class="ent wait"><div class="note" style="margin:0">エントリー判断</div><div class="note">${E.reason || "判定できません"}</div></div>`; return; }
+  if (!E.available){ el.innerHTML = `<div class="ent wait"><div class="note" style="margin:0">エントリー判断</div><div class="note">${esc(E.reason || "判定できません")}</div></div>`; return; }
   const P = E.plan, bt = E.backtest, act = E.code !== "wait" && P;
   const half = E.code === "small" || (D.big.tier >= 2) || !!E.half;
   const sellWord = P && P.side === "D" ? "買い戻す値" : "売る値";
@@ -613,14 +613,14 @@ function renderEntry(){
     <div class="note">過去の検証（この向き・この入り方、コスト込み）。近い値で利確すると勝率は上がりますが、負けたときの損切り（${P.risk_pips}pip）が大きいので、平均では不利になりがちです。太字が、いまの計画で使う決め方です。</div>` : ""}`;
   if (act){
     plan = `${planBody()}
-    ${E.position ? `<div class="livebar" style="margin:6px 0 0">${E.position.text}</div>` : ""}
+    ${E.position ? `<div class="livebar" style="margin:6px 0 0">${esc(E.position.text)}</div>` : ""}
     <div class="size"><label for="riskYen">1回の損失の上限</label><input id="riskYen" type="number" inputmode="numeric" min="0" step="1000" value="${riskYen()}"><span>円 →</span><span id="sizeOut">${sizeText(P.risk, riskYen(), half)}</span></div>
     <div class="note">損切りまでの幅（${P.risk_pips}pip）から計算した、損切りになっても上限を超えない数量です。</div>`;
   } else if (P){
-    plan = `${E.position && E.position.code === "broken" ? `<div class="livebar" style="margin:6px 0 0">${E.position.text}</div>` : ""}
+    plan = `${E.position && E.position.code === "broken" ? `<div class="livebar" style="margin:6px 0 0">${esc(E.position.text)}</div>` : ""}
     <details style="margin-top:8px"><summary>もし入るなら（参考。今日は見送りの判定です）</summary>${planBody()}</details>`;
   }
-  const chk = `<ul class="chk">${E.checks.map(([s, tx]) => `<li class="${s}"><span class="ic">${ENT_IC[s]}</span><span>${tx}</span></li>`).join("")}</ul>`;
+  const chk = `<ul class="chk">${E.checks.map(([s, tx]) => `<li class="${esc(s)}"><span class="ic">${ENT_IC[s] || ""}</span><span>${esc(tx)}</span></li>`).join("")}</ul>`;
   const MLAB = {limit:"押し目待ち", market:"朝に成行"}, TLAB = {close:"終値まで", mid:"利確・中央", near:"利確・近い"};
   const btRow = (k, sd) => {
     const r = bt.rules[k], s = r[sd], lab = `${SIDE[sd]}・${MLAB[r.method]}・${TLAB[r.tp]}`;
@@ -631,16 +631,17 @@ function renderEntry(){
   const sides = E.side ? [E.side] : ["U", "D"];
   const ruleRows = sides.map(sd => Object.keys(bt.rules).map(k => btRow(k, sd)).join("")).join("") + evRow("U") + evRow("D");
   const EVT = E.events, STATE = {done:"発表済み", now:"<b>発表前後</b>", ahead:"これから"};
-  const evHtml = EVT && EVT.ok ? (EVT.items.length ? `<p class="q" style="margin-top:10px">その日の経済指標（${EVT.currencies.join("・")}、★2以上）</p>
-    <table><tr><th>日本時間</th><th style="text-align:left">指標</th><th>予想</th><th>前回</th><th></th></tr>${EVT.items.map(x => `<tr><td class="mono">${x.jst.split(" ")[1]}</td><td style="text-align:left">${"★".repeat(x.impact)} ${{USD:"米",JPY:"日",EUR:"欧",GBP:"英"}[x.cur]||x.cur} ${x.ja}</td><td class="mono">${x.forecast||"—"}</td><td class="mono">${x.previous||"—"}</td><td>${STATE[x.state]}</td></tr>`).join("")}</table>` : "") : "";
+  const stars = (n) => "★".repeat(Number.isFinite(Number(n)) ? Math.max(0, Math.min(3, Math.trunc(Number(n)))) : 0);
+  const evHtml = EVT && EVT.ok ? (EVT.items.length ? `<p class="q" style="margin-top:10px">その日の経済指標（${esc((EVT.currencies || []).join("・"))}、★2以上）</p>
+    <table><tr><th>日本時間</th><th style="text-align:left">指標</th><th>予想</th><th>前回</th><th></th></tr>${EVT.items.map(x => `<tr><td class="mono">${esc((x.jst || "").split(" ")[1] || x.jst || "")}</td><td style="text-align:left">${stars(x.impact)} ${esc(CUR_JA[x.cur] || x.cur)} ${esc(x.ja || x.title)}</td><td class="mono">${x.forecast ? esc(x.forecast) : "—"}</td><td class="mono">${x.previous ? esc(x.previous) : "—"}</td><td>${STATE[x.state] || ""}</td></tr>`).join("")}</table>` : "") : "";
   const R = E.record;
   const recRows = R ? ["go","small","wait"].map(k => { const r = R.by[k]; return `<tr><td>${r.label}</td><td class="mono">${r.days}日</td><td class="mono">${r.filled}</td><td class="mono">${r.filled ? r.win + "/" + r.filled : "—"}</td><td class="mono">${sp(r.total)}</td></tr>`; }).join("") : "";
   const recent = R && R.recent.length ? `<table style="margin-top:6px"><tr><th>日付</th><th>判定</th><th>向き</th><th>結果</th></tr>${R.recent.map(r => `<tr><td>${md(r.date)}</td><td>${{go:"候補",small:"条件付き",wait:"見送り"}[r.d]}</td><td>${SIDE[r.s]} ${fx(r.e)}</td><td class="mono">${r.f ? sp(r.p) + "pip" : "約定せず"}</td></tr>`).join("")}</table>` : "";
   el.innerHTML = `
-    <div class="ent ${E.code}">
+    <div class="ent ${esc(E.code)}">
       <div class="note" style="margin:0">エントリー判断（入るか・どこで入るか・どこで切るか）</div>
-      <div class="name">${E.code==="go" ? "✓ " : E.code==="small" ? "△ " : ""}${E.label}</div>
-      <div style="font-size:14.5px">${E.summary}</div>
+      <div class="name">${E.code==="go" ? "✓ " : E.code==="small" ? "△ " : ""}${esc(E.label)}</div>
+      <div style="font-size:14.5px">${esc(E.summary)}</div>
       ${plan}
       ${chk}
       ${evHtml}
@@ -664,7 +665,7 @@ function renderEntry(){
 function renderTiming(){
   const T = D.big && D.big.timing, el = $("timing");
   if (!T){ el.innerHTML = ""; return; }
-  if (!T.available){ el.innerHTML = `<div class="card"><h2>時間帯（1時間足）</h2><div class="note">${T.reason || "分析できません"}</div></div>`; return; }
+  if (!T.available){ el.innerHTML = `<div class="card"><h2>時間帯（1時間足）</h2><div class="note">${esc(T.reason || "分析できません")}</div></div>`; return; }
   const P = T.profile, ex = T.extreme, A = T.advice;
   const mx = Math.max(...P.filter(p => p.n).map(p => p.rng));
   const hh = (h) => `${h}時台`;
@@ -685,7 +686,7 @@ function renderTiming(){
     <div class="card">
       <h2>時間帯（1時間足・日本時間）</h2>
       ${nowTxt ? `<div class="livebar">${nowTxt}</div>` : ""}
-      <div class="row" style="margin-top:4px;font-size:14px">${A.text}</div>
+      <div class="row" style="margin-top:4px;font-size:14px">${esc(A.text)}</div>
       <div class="note">荒れやすい時間：${A.danger.map(hh).join("・")}（平均の値幅が大きい順）。値動きが急になりやすく、スプレッドも広がりやすいので、この時間の直前・直後の新規は避けます。</div>
       <div class="note">時間帯の癖：${habits}。</div>
       <details style="margin-top:8px"><summary>時間帯ごとの動き（${T.n_days}日分）</summary>
@@ -703,7 +704,7 @@ const LVTXT = ["言及なし", "言及あり", "注視", "強い警戒", "最大
 
 function renderBig(){
   const b = D.big, el = $("big");
-  if (!b || !b.available){ el.innerHTML = '<div class="card"><h2>ビッグチャンス判定</h2><div class="note">'+(b&&b.reason?b.reason:"判定できません")+'</div></div>'; return; }
+  if (!b || !b.available){ el.innerHTML = `<div class="card"><h2>ビッグチャンス判定</h2><div class="note">${esc(b && b.reason ? b.reason : "判定できません")}</div></div>`; return; }
   const sm = b.state;
   const defs = ["A","B","C"].map(k => {
     const d = b.defs[k];
@@ -720,8 +721,8 @@ function renderBig(){
     <div class="tier t${b.tier}">
       <div class="note" style="margin:0">ビッグチャンス判定（1円＝100pip以上の動き）</div>
       <div class="name">${b.tier === 3 ? "🔥 " : b.tier === 2 ? "⚠ " : ""}${TIERS[b.tier]}</div>
-      <ul>${b.reasons.map(r => `<li>${r}</li>`).join("")}</ul>
-      ${b.direction_note ? `<div class="note">${b.direction_note}</div>` : ""}
+      <ul>${b.reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul>
+      ${b.direction_note ? `<div class="note">${esc(b.direction_note)}</div>` : ""}
       <div class="note">いまの状態：${sm.cell}（5日平均の値幅 ${sm.vol5.toFixed(2)}円／20日平均 ${sm.vol20.toFixed(2)}円${sm.rising ? "、上昇中" : ""}）／ 大臣発言の警戒度 <span class="lv l${b.level}">${b.level}</span></div>
     </div>
     <div class="card">
@@ -739,19 +740,27 @@ function renderBig(){
 function renderStmt(){
   const s = D.big && D.big.stmt, el = $("stmt");
   if (!s){ el.innerHTML = ""; return; }
-  const items = (s.items || []).map(it => `<tr><td>${md(it.date)}</td><td><span class="lv l${it.level}">${it.level}</span> ${LVTXT[it.level]}</td><td style="text-align:left"><a href="${it.url}" target="_blank" rel="noopener">${(it.hits||[]).join("・") || "会見要旨"}</a></td></tr>`).join("");
+  const list = Array.isArray(s.items) ? s.items : [];
+  const items = list.map(it => {
+    const hits = esc((it.hits || []).join("・") || "会見要旨");
+    const link = typeof it.url === "string" && it.url.startsWith("https://")
+      ? `<a href="${esc(it.url)}" target="_blank" rel="noopener">${hits}</a>`
+      : hits;
+    return `<tr><td>${esc(md(String(it.date || "")))}</td><td><span class="lv l${it.level}">${it.level}</span> ${LVTXT[it.level]}</td><td style="text-align:left">${link}</td></tr>`;
+  }).join("");
+  const fallback = list.length ? "前回までに取得した発言で判定しています。" : "警戒度は0として扱っています。";
   el.innerHTML = `
     <h2>財務大臣の発言（為替に関する部分）</h2>
-    ${s.ok ? "" : `<div class="banner" style="margin:0 0 8px">発言を取得できていません${s.error ? "（" + s.error + "）" : ""}。警戒度は0として扱っています。</div>`}
+    ${s.ok ? "" : `<div class="banner" style="margin:0 0 8px">発言を取得できていません${s.error ? "（" + esc(s.error) + "）" : ""}。${fallback}</div>`}
     <div class="note" style="margin:0 0 6px">いまの警戒度（直近3日の最大）：<span class="lv l${s.level}">${s.level}</span> ${LVTXT[s.level]}　／　0言及なし・1言及あり・2注視・3強い警戒・4最大級</div>
     ${items ? `<table><tr><th>日付</th><th>警戒度</th><th style="text-align:left">該当語（原文へ）</th></tr>${items}</table>` : '<div class="note">表示できる発言がありません。</div>'}
-    <div class="note">財務省の会見要旨を、キーワードで機械的に採点しています。文脈を読んだ判定ではないので、原文のリンクで確認してください。更新：${s.updated || "—"}</div>`;
+    <div class="note">財務省の会見要旨を、キーワードで機械的に採点しています。文脈を読んだ判定ではないので、原文のリンクで確認してください。更新：${s.updated ? esc(s.updated) : "—"}</div>`;
 }
 
 function init(data){
   D = data;
   const m = D.meta;
-  $("meta").innerHTML = `最終 ${m.last_date} 終値 <b>${m.last_close.toFixed(2)}円</b> ／ ${m.n_days}日分（${m.first_date}〜）<br>取得元：${m.source} ／ 更新：${m.generated}`;
+  $("meta").innerHTML = `最終 ${esc(m.last_date)} 終値 <b>${m.last_close.toFixed(2)}円</b> ／ ${m.n_days}日分（${esc(m.first_date)}〜）<br>取得元：${esc(m.source)} ／ 更新：${esc(m.generated)}`;
   if (m.is_sample) {
     $("banner").innerHTML = '<div class="banner"><b>⚠ これは乱数のテストデータです。</b>本物の相場ではありません。GitHubの自動更新（Actions）が一度動くと、実データに置き換わります。</div>';
   }
@@ -837,8 +846,8 @@ fetch(PCFG.file + "?v=" + Date.now()).then(r => {
   return r.json();
 }).then(init).catch(e => {
   $("meta").innerHTML = PAIR === "usdjpy"
-    ? '<span class="err">data.json を読み込めませんでした。</span>（' + e + '）'
-    : `<span class="err">${PCFG.label}のデータがまだありません。GitHub の Actions で update を一度実行してください。</span>（${PCFG.file}: ${e}）`;
+    ? '<span class="err">data.json を読み込めませんでした。</span>（' + esc(e) + '）'
+    : `<span class="err">${esc(PCFG.label)}のデータがまだありません。GitHub の Actions で update を一度実行してください。</span>（${esc(PCFG.file)}: ${esc(e)}）`;
 });
 </script>
 </body>

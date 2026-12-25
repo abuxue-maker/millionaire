@@ -43,6 +43,14 @@ class ParseTests(unittest.TestCase):
     def test_title_ja(self):
         self.assertEqual(EV.title_ja("Non-Farm Employment Change"), "雇用統計（非農業部門雇用者数）")
         self.assertEqual(EV.title_ja("ADP Non-Farm Employment Change"), "ADP雇用統計")
+        self.assertEqual(EV.title_ja("Tokyo Core CPI y/y"), "東京都区部CPI（コア） 前年比")
+        self.assertEqual(EV.title_ja("National Core CPI y/y"), "全国消費者物価指数（コア） 前年比")
+        self.assertEqual(EV.title_ja("BOJ Core CPI y/y"), "日銀版の消費者物価指数（コア） 前年比")
+        self.assertEqual(EV.title_ja("GDP Price Index q/q"), "GDPデフレーター 前期比")
+        self.assertEqual(EV.title_ja("Advance GDP Price Index q/q"), "GDPデフレーター 前期比")
+        self.assertEqual(EV.title_ja("Core CPI m/m"), "消費者物価指数（コア） 前月比")
+        self.assertEqual(EV.title_ja("CPI y/y"), "消費者物価指数 前年比")
+        self.assertEqual(EV.title_ja("Final GDP q/q"), "GDP（確定） 前期比")
         self.assertEqual(EV.title_ja("Something New"), "Something New")
 
     def test_merge_and_refresh(self):
