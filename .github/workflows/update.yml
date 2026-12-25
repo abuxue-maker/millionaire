@@ -31,6 +31,13 @@ jobs:
           python -I test_entry.py
           python -I test_timing.py
           python -I test_events.py
+          python -I test_pairs.py
+          python -I test_realtime.py
+
+      - name: テスト（Mac 用のサーバー。失敗しても続行）
+        continue-on-error: true
+        timeout-minutes: 3
+        run: python -I test_local.py
 
       - name: データ取得
         run: python fetch.py
