@@ -166,7 +166,7 @@ def direction_note(tier, level, zone_now):
     return base
 
 
-def analyze_big(dates, closes, highs, lows, stmt_level, log, live=None, bars=None):
+def analyze_big(dates, closes, highs, lows, stmt_level, log, live=None, bars=None, majors=None):
     n = len(closes)
     v5, v20, zone = features(closes)
     ev = events(closes, highs, lows)
@@ -199,7 +199,7 @@ def analyze_big(dates, closes, highs, lows, stmt_level, log, live=None, bars=Non
         base_rates[k] = round(sum(vals) / len(vals), 4) if vals else None
     hl = headline(closes, idx, cell, v5, zone, cuts, highs, lows,
                   live_usable(live, dates[-1], dt.datetime.now(dt.timezone.utc)), dates[-1],
-                  dates=dates, bars=bars)
+                  dates=dates, bars=bars, majors=majors)
     return {"available": True, "headline": hl, "tier": tier, "label": TIER_LABEL[tier], "reasons": reasons,
             "level": stmt_level, "state": state, "defs": defs, "base": base_rates,
             "direction_note": direction_note(tier, stmt_level, bool(zone[cur])),
@@ -368,7 +368,7 @@ def magnitude(closes, members):
     return {"next": blk(d1), "d3": blk(d3)}
 
 
-def headline(closes, idx, cell, v5, zone, cuts, highs=None, lows=None, live=None, last_date=None, dates=None, bars=None):
+def headline(closes, idx, cell, v5, zone, cuts, highs=None, lows=None, live=None, last_date=None, dates=None, bars=None, majors=None):
     s = sign_states(closes)
     split = int(len(s) * 0.7)
     cnts = {k: count_sign(s, k, 0, len(s))[0] for k in HEAD_K}
@@ -486,12 +486,16 @@ def headline(closes, idx, cell, v5, zone, cuts, highs=None, lows=None, live=None
                     return sigma_cache[c]
 
                 rt_res = RT.build(dates, closes, highs, lows, bars, rt_data["scale"],
-                                  up / tot, sigma_of, rt_data["base1"], rt_data["base2"])
+                                  up / tot, sigma_of, rt_data["base1"], rt_data["base2"],
+                                  r=rt_data.get("r"), majors=majors)
                 if rt_res.get("available"):
                     rt_summary = {k: rt_res[k] for k in (
-                        "available", "adopted_dir", "adopted_range", "n_eval", "n_days",
-                        "loss_dir_old", "loss_dir_new", "loss_r1_old", "loss_r1_new",
-                        "loss_r2_old", "loss_r2_new", "calib", "in80", "k")}
+                        "available", "adopted_dir", "adopted_range", "adj_dir", "adj_range",
+                        "n_eval", "n_days",
+                        "loss_dir_old", "loss_dir_new", "loss_dir_plain", "loss_dir_adj",
+                        "loss_r1_old", "loss_r1_new", "loss_r1_plain", "loss_r1_adj",
+                        "loss_r2_old", "loss_r2_new", "loss_r2_plain", "loss_r2_adj",
+                        "calib", "in80", "k")}
                     new_p1 = new_day2 = new_hl1 = new_hl2 = None
                     cont_val = None
                     if live:
@@ -499,22 +503,58 @@ def headline(closes, idx, cell, v5, zone, cuts, highs=None, lows=None, live=None
                         cont_val = rt_res["cont"].get(round(x_now))
                         s_now = rt_data["scale"][-1]
                         if s_now is not None and s_now > 0:
+                            import events as EV
+                            import majors as MJ
+                            next_day = EV.next_business_day(live["date"])
+                            r_ser = rt_data.get("r")
+                            r_last = r_ser[-1] if r_ser else None
+                            ctx = RT.live_ctx(bars, live["date"], next_day, x_now, r_last, s_now, majors)
                             if rt_res["adopted_dir"]:
-                                new_p1 = RT.prob_up(p_up, live["price"], c0, s_now, x_now, rt_res["tab"])
+                                new_p1 = RT.prob_up(p_up, live["price"], c0, s_now, x_now, rt_res["tab_dir"], ctx)
                                 new_day2 = two_day(cn, up / tot, s, new_p1, lam)
                             if rt_res["adopted_range"]:
-                                rg = RT.ranges(live["price"], live["high"], live["low"], s_now, x_now, rt_res["tab"])
+                                tab_r = rt_res["tab_range"]
+                                rg = RT.ranges(live["price"], live["high"], live["low"], s_now, x_now, tab_r, ctx)
                                 if rg is not None:
                                     note_rt = "いまの値と、残り時間のふだんの動きから計算しています"
+                                    use_adj_r = bool(rt_res.get("adj_range"))
+                                    maj1 = maj2 = None
+                                    if use_adj_r:
+                                        today_items = []
+                                        for idx_k, kind in enumerate(MJ.KINDS):
+                                            ev_h = ctx["ev"][idx_k]
+                                            if ev_h >= 0 and (ev_h + 1.0 - x_now) > 0.0:
+                                                today_items.append({
+                                                    "k": kind, "ja": MJ.KIND_JA[kind],
+                                                    "jst": MJ.jst_label(kind, live["date"]), "day": "today",
+                                                })
+                                        next_items = []
+                                        for idx_k, kind in enumerate(MJ.KINDS):
+                                            if ctx["ev2"][idx_k] > 0.0:
+                                                next_items.append({
+                                                    "k": kind, "ja": MJ.KIND_JA[kind],
+                                                    "jst": MJ.jst_label(kind, next_day), "day": "next",
+                                                })
+                                        ctx_no = {**ctx, "ev": [-1] * len(MJ.KINDS), "ev2": [0.0] * len(MJ.KINDS)}
+                                        if today_items:
+                                            m1 = RT.mult(tab_r, ctx, x_now, 0) / RT.mult(tab_r, ctx_no, x_now, 0)
+                                            maj1 = {"items": today_items, "mult": round(m1, 2)}
+                                        items2 = today_items + next_items
+                                        if items2:
+                                            m2 = RT.mult(tab_r, ctx, x_now, 1) / RT.mult(tab_r, ctx_no, x_now, 1)
+                                            maj2 = {"items": items2, "mult": round(m2, 2)}
 
-                                    def rt_blk(r):
-                                        return {"n": rt_res["n_days"], "note": note_rt,
-                                                "high": {k: round(v, 3) for k, v in zip(("lo", "mid", "hi"), r["hi"])},
-                                                "low": {k: round(v, 3) for k, v in zip(("lo", "mid", "hi"), r["lo"])}}
+                                    def rt_blk(r, maj=None):
+                                        blk = {"n": rt_res["n_days"], "note": note_rt,
+                                               "high": {k: round(v, 3) for k, v in zip(("lo", "mid", "hi"), r["hi"])},
+                                               "low": {k: round(v, 3) for k, v in zip(("lo", "mid", "hi"), r["lo"])}}
+                                        if use_adj_r:
+                                            blk["majors"] = maj
+                                        return blk
 
-                                    new_hl1 = rt_blk(rg["d1"])
+                                    new_hl1 = rt_blk(rg["d1"], maj1)
                                     if rg.get("d2") is not None:
-                                        new_hl2 = rt_blk(rg["d2"])
+                                        new_hl2 = rt_blk(rg["d2"], maj2)
                     out["rt"] = rt_summary
                     if live:
                         out["live"]["cont"] = cont_val

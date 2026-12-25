@@ -729,6 +729,9 @@ class RefreshTests(unittest.TestCase):
             L.prepare(repo, work)
             self.assertFalse(os.path.exists(os.path.join(work, "realtime.py")))
 
+    def test_program_files_contains_majors(self):
+        self.assertIn("majors.py", L.PROGRAM_FILES)
+
     def test_refresh_decisions_full_skip_light_date_and_interval(self):
         with tempfile.TemporaryDirectory() as work:
             now = [100.0]

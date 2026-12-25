@@ -313,12 +313,28 @@ function jpDate(iso){
   const d = new Date(iso + "T00:00:00Z");
   return `${d.getUTCMonth()+1}/${d.getUTCDate()}（${"日月火水木金土"[d.getUTCDay()]}）`;
 }
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fx = (v) => Number.isFinite(v) ? v.toFixed(2) : "—";
 function hlHtml(b, note){
   if (!b) return '<div class="note">高値・安値の予想は、データ不足のため出せません（取得元に高値・安値がない場合など）。</div>';
+  let majHtml = "";
+  const mj = b.majors;
+  const mjItems = (mj && Array.isArray(mj.items)) ? mj.items.filter(it => it && it.ja) : [];
+  if (mjItems.length){
+    const names = mjItems.map(it => {
+      const pre = it.day === "next" ? "翌日の " : "";
+      const tm = it.jst ? `（日本時間 ${esc(it.jst)}）` : "";
+      return `${pre}${esc(it.ja)}${tm}`;
+    }).join("、");
+    const multVal = Number(mj.mult);
+    const head = mjItems[0].day === "next" ? "" : "このあと ";
+    majHtml = (Number.isFinite(multVal) && multVal >= 1.05)
+      ? `<div class="note">⚠ ${head}${names}があるため、範囲を約${multVal.toFixed(1)}倍に広げています。</div>`
+      : `<div class="note">${head}${names}があります。</div>`;
+  }
   return `<div class="row" style="margin-top:6px">高値の予想：<b>${fx(b.high.mid)}</b>　<span class="note" style="display:inline">（10回中8回は ${fx(b.high.lo)}〜${fx(b.high.hi)}）</span></div>
     <div class="row" style="margin-top:2px">安値の予想：<b>${fx(b.low.mid)}</b>　<span class="note" style="display:inline">（10回中8回は ${fx(b.low.lo)}〜${fx(b.low.hi)}）</span></div>
-    ${b.note ? `<div class="note">${b.note}</div>` : ""}`;
+    ${b.note ? `<div class="note">${esc(b.note)}</div>` : ""}${majHtml}`;
 }
 function pbarHtml(pu){
   return `<div class="pbar" role="img" aria-label="上${pct(pu,1)}、下${pct(1-pu,1)}"><div class="u" style="width:${(pu*100).toFixed(1)}%"></div><div class="d" style="width:${((1-pu)*100).toFixed(1)}%"></div></div>
@@ -471,16 +487,26 @@ function renderHead(){
       `<tr><td>当日の高値・安値の誤差</td><td>${rngSt}</td><td class="mono">${fmtPip(rt.loss_r1_old)} → ${fmtPip(rt.loss_r1_new)}</td></tr>`,
       `<tr><td>翌日の高値・安値の誤差</td><td>${rngSt}</td><td class="mono">${fmtPip(rt.loss_r2_old)} → ${fmtPip(rt.loss_r2_new)}</td></tr>`,
       `<tr><td>範囲に入った割合（当日・新方式）</td><td colspan="2" class="mono">${pct(rt.in80, 0)}（すでについた高値・安値を含むので、80%より高めに出ます）</td></tr>`
-    ].join("");
+    ];
+    if (Number.isFinite(rt.loss_dir_adj)){
+      const adjDirSt = rt.adj_dir ? "<b>採用</b>" : "不採用";
+      const adjRngSt = rt.adj_range ? "<b>採用</b>" : "不採用";
+      const rngPlain = `${fmtPip(rt.loss_r1_plain)}／${fmtPip(rt.loss_r2_plain)}`;
+      const rngAdj = `${fmtPip(rt.loss_r1_adj)}／${fmtPip(rt.loss_r2_adj)}`;
+      rtRows.push(
+        `<tr><td>動きの大きさ・大きな指標の補正（上下）</td><td>${adjDirSt}</td><td class="mono">${fmtLoss(rt.loss_dir_plain)} → ${fmtLoss(rt.loss_dir_adj)}</td></tr>`,
+        `<tr><td>同（高値・安値。当日／翌日）</td><td>${adjRngSt}</td><td class="mono">${rngPlain} → ${rngAdj}</td></tr>`
+      );
+    }
     const calRows = Array.isArray(rt.calib)
       ? rt.calib.filter(c => c && Number.isFinite(c.n) && c.n > 0 && Number.isFinite(c.said) && Number.isFinite(c.hit))
           .map(c => `<tr><td>${pct(c.said, 0)}と言った予想は、実際に${pct(c.hit, 0)}当たりました</td><td class="mono">${Math.round(c.n)}件</td></tr>`)
           .join("")
       : "";
     rth = `<p class="q" style="margin-top:12px">現在値を使う予想の検証（後半${nEv}日）</p>
-      <table><tr><th>項目</th><th>結果</th><th>誤差（旧→新）</th></tr>${rtRows}</table>
+      <table><tr><th>項目</th><th>結果</th><th>誤差（旧→新）</th></tr>${rtRows.join("")}</table>
       ${calRows ? `<table style="margin-top:6px"><tr><th>予想の強さごとの正直さ（新方式）</th><th>件数</th></tr>${calRows}</table>` : ""}
-      <div class="note">学習に使っていない後半の日数で、旧方式と比べた結果です。誤差は小さいほど良い値で、旧方式より小さいときだけ新方式を採用します。</div>`;
+      <div class="note">学習に使っていない後半の日数で、旧方式と比べた結果です。誤差は小さいほど良い値で、旧方式より小さいときだけ新方式を採用します。補正は、その日のここまでの値幅・曜日・前日の値幅と、雇用統計・CPI・FOMC・日銀の発表が残っているかを見て、範囲を広げたり狭めたりするものです。</div>`;
   }
   const rhh = rh && (rh.all.n || rh.last30.n) ? `<p class="q" style="margin-top:12px">直近30日の予想と実際（当日の高値・安値）</p><div class="note" style="margin:0">${hlTxt(rh.last30)}<br>全期間：${hlTxt(rh.all)}</div><div class="note">「範囲内」は、10回中8回の範囲に実際の値が入った回数です。80%前後なら、範囲が正確です。</div>` : "";
   const ec = applyClock(D.big && D.big.entry, D.big && D.big.timing, Date.now());

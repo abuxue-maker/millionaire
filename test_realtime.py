@@ -7,6 +7,7 @@ import os
 import random
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -81,9 +82,12 @@ class RealtimeCoreTests(unittest.TestCase):
     def setUpClass(cls):
         cls.dates, cls.closes, cls.highs, cls.lows, cls.bars = synth_market(1100, 320, seed=42)
         r, _ = LN.range_series(cls.closes, cls.highs, cls.lows)
+        cls.r = r
         cls.scale = LN.har_scale(r, None)
         cls.rows = RT.collect(cls.dates, cls.closes, cls.highs, cls.lows, cls.bars, cls.scale)
+        cls.rows_r = RT.collect(cls.dates, cls.closes, cls.highs, cls.lows, cls.bars, cls.scale, r=r)
         cls.tab = RT.fit(cls.rows)
+        cls.tab_adj = RT.fit_adj(cls.rows_r)
 
     def test_collect_count_and_fit(self):
         self.assertGreaterEqual(len(self.rows), 300)
@@ -210,6 +214,152 @@ class RealtimeCoreTests(unittest.TestCase):
         self.assertFalse(res["available"])
         self.assertLess(res["n_days"], RT.MIN_DAYS)
 
+    def test_adj_no_lookahead(self):
+        tz = TM._london()
+        bars_alt = []
+        for t, o, h, l, c in self.bars:
+            if dt.datetime.fromtimestamp(t, tz).hour >= 12:
+                bars_alt.append((t, o + 5.0, h + 8.0, l + 2.0, c + 5.0))
+            else:
+                bars_alt.append((t, o, h, l, c))
+        rows_alt = RT.collect(self.dates, self.closes, self.highs, self.lows, bars_alt, self.scale, r=self.r)
+        self.assertEqual(len(self.rows_r), len(rows_alt))
+        r1, r2 = self.rows_r[-1], rows_alt[-1]
+        pt1 = r1["pts"][12]
+        for x in (12.0, 12.5):
+            for two in (0, 1):
+                self.assertEqual(
+                    RT._feat(r1["ctx"], self.tab_adj["pf"], x, two),
+                    RT._feat(r2["ctx"], self.tab_adj["pf"], x, two),
+                )
+                self.assertEqual(
+                    RT.mult(self.tab_adj, r1["ctx"], x, two),
+                    RT.mult(self.tab_adj, r2["ctx"], x, two),
+                )
+            self.assertEqual(
+                RT.prob_up(0.54, pt1["price"], r1["c0"], r1["s"], x, self.tab_adj, r1["ctx"]),
+                RT.prob_up(0.54, pt1["price"], r2["c0"], r2["s"], x, self.tab_adj, r2["ctx"]),
+            )
+            self.assertEqual(
+                RT.ranges(pt1["price"], pt1["ob_h"], pt1["ob_l"], r1["s"], x, self.tab_adj, r1["ctx"]),
+                RT.ranges(pt1["price"], pt1["ob_h"], pt1["ob_l"], r2["s"], x, self.tab_adj, r2["ctx"]),
+            )
+        # live_ctx も x 時以降のバーに左右されない
+        day = self.dates[-1]
+        for x in (12.0, 12.5):
+            c1 = RT.live_ctx(self.bars, day, None, x, self.r[-2], r1["s"], None)
+            c2 = RT.live_ctx(bars_alt, day, None, x, self.r[-2], r1["s"], None)
+            self.assertEqual(c1, c2)
+
+    def test_adj_prob_up_matches_p_stat_at_c0_and_zero(self):
+        ctx = self.rows_r[-1]["ctx"]
+        for p_stat in (0.42, 0.50, 0.58):
+            self.assertAlmostEqual(
+                RT.prob_up(p_stat, 150.0, 150.0, 1.0, 0.0, self.tab_adj, ctx),
+                p_stat,
+                places=6,
+            )
+
+    def test_evaluate_learns_adj_only_from_first_half(self):
+        sigma_of = lambda j: 0.6  # noqa: E731
+        base1 = {r["j"]: {"hi": [r["c0"] + 0.1, r["c0"] + 0.4, r["c0"] + 1.0],
+                          "lo": [r["c0"] - 1.0, r["c0"] - 0.4, r["c0"] - 0.1]} for r in self.rows_r}
+        base2 = {r["j"]: {"hi": [r["c0"] + 0.2, r["c0"] + 0.7, r["c0"] + 1.5],
+                          "lo": [r["c0"] - 1.5, r["c0"] - 0.7, r["c0"] - 0.2]} for r in self.rows_r}
+        ev1 = RT.evaluate(self.rows_r, 0.5, sigma_of, base1, base2)
+        self.assertIsNotNone(ev1["tab_adj"])
+        cut = int(len(self.rows_r) * RT.TRAIN_RATIO)
+        rows_mod = copy.deepcopy(self.rows_r)
+        for r in rows_mod[cut:]:
+            r["up"] = not r["up"]
+            r["H"] += 10.0
+            r["L"] -= 10.0
+            r["ctx"]["r1"] = 1.5
+            for h in r["ctx"]["hr"]:
+                r["ctx"]["hr"][h] *= 5.0
+            for pt in r["pts"].values():
+                pt["price"] += 3.0
+                pt["rem"] = -pt["rem"] - 2.0
+                pt["up"] += 8.0
+                pt["dn"] -= 8.0
+        ev2 = RT.evaluate(rows_mod, 0.5, sigma_of, base1, base2)
+        self.assertEqual(ev1["tab_adj"], ev2["tab_adj"])
+        # 後半初日の高安を collect 前に変えても、前半で学んだ補正ありの表は同じ
+        highs_mod = list(self.highs)
+        lows_mod = list(self.lows)
+        first_test_i = self.rows_r[cut]["i"]
+        highs_mod[first_test_i] += 20.0
+        lows_mod[first_test_i] -= 20.0
+        rows_mod2 = RT.collect(self.dates, self.closes, highs_mod, lows_mod, self.bars, self.scale, r=self.r)
+        ev3 = RT.evaluate(rows_mod2, 0.5, sigma_of, base1, base2)
+        self.assertEqual(ev1["tab_adj"], ev3["tab_adj"])
+
+    def test_major_event_multiplier_before_and_after_release(self):
+        rnd = random.Random(123)
+        tz = TM._london()
+        day = dt.date(2024, 1, 2)
+        price = 150.0
+        dates, closes, highs, lows, bars = [], [], [], [], []
+        maj_tab = {}
+        while len(dates) < 280:
+            if day.weekday() < 5:
+                idx = len(dates)
+                d_str = day.isoformat()
+                is_ev = (idx >= 5 and idx % 10 == 5)
+                if is_ev:
+                    maj_tab[d_str] = {"NFP": 13}
+                p = price
+                day_bars = []
+                for h in range(24):
+                    t = int(dt.datetime(day.year, day.month, day.day, h, 0, tzinfo=tz).timestamp())
+                    o = p
+                    if is_ev and h == 13:
+                        c = o + (0.6 if idx % 20 == 5 else -0.6)
+                        bh = o + 1.8
+                        bl = o - 1.8
+                    else:
+                        c = o + rnd.gauss(0.0, 0.08)
+                        bh = max(o, c) + abs(rnd.gauss(0.0, 0.03))
+                        bl = min(o, c) - abs(rnd.gauss(0.0, 0.03))
+                    day_bars.append((t, round(o, 4), round(bh, 4), round(bl, 4), round(c, 4)))
+                    p = c
+                bars.extend(day_bars)
+                dates.append(d_str)
+                closes.append(day_bars[-1][4])
+                highs.append(max(b[2] for b in day_bars))
+                lows.append(min(b[3] for b in day_bars))
+                price = day_bars[-1][4]
+            day += dt.timedelta(days=1)
+        scale = [1.0] * len(dates)
+        rows = RT.collect(dates, closes, highs, lows, bars, scale, majors=maj_tab)
+        tab_adj = RT.fit_adj(rows)
+        self.assertIsNotNone(tab_adj)
+        base_ctx = rows[-1]["ctx"]
+        ctx_ev = {**base_ctx, "ev": [13, -1, -1, -1], "ev2": [0.0, 0.0, 0.0, 0.0]}
+        ctx_no = {**base_ctx, "ev": [-1, -1, -1, -1], "ev2": [0.0, 0.0, 0.0, 0.0]}
+        # 発表前は倍率が 1.2 より大きい
+        self.assertGreater(RT.mult(tab_adj, ctx_ev, 10.0, 0) / RT.mult(tab_adj, ctx_no, 10.0, 0), 1.2)
+        self.assertGreater(RT.mult(tab_adj, ctx_ev, 12.0, 0) / RT.mult(tab_adj, ctx_no, 12.0, 0), 1.2)
+        # 発表後（e+1=14時）は発表なしと同じ
+        self.assertAlmostEqual(
+            RT.mult(tab_adj, ctx_ev, 14.0, 0),
+            RT.mult(tab_adj, ctx_no, 14.0, 0),
+            places=6,
+        )
+
+    def test_fit_adj_exception_falls_back_to_plain(self):
+        with mock.patch.object(RT, "fit_adj", side_effect=RuntimeError("boom")):
+            res = RT.build(self.dates, self.closes, self.highs, self.lows, self.bars,
+                           self.scale, 0.5, lambda j: 0.6, {}, {}, r=self.r)
+        self.assertTrue(res["available"])
+        self.assertFalse(res["adj_dir"])
+        self.assertFalse(res["adj_range"])
+        self.assertIsNone(res["loss_dir_adj"])
+        self.assertIsNone(res["loss_r1_adj"])
+        self.assertIsNone(res["loss_r2_adj"])
+        self.assertEqual(res["tab_dir"], res["tab"])
+        self.assertEqual(res["tab_range"], res["tab"])
+
 
 class RealtimeIntegrationTests(unittest.TestCase):
     @classmethod
@@ -255,8 +405,15 @@ class RealtimeIntegrationTests(unittest.TestCase):
         res = A.analyze(self.dates, self.closes, [], "sample", True, self.big_live)
         dumped = json.dumps(res, ensure_ascii=False)
         self.assertNotIn("_rt", dumped)
+        self.assertNotIn('"pf"', dumped)
+        self.assertNotIn('"ctx"', dumped)
+        self.assertNotIn('"tab_dir"', dumped)
+        self.assertNotIn('"tab_range"', dumped)
         parsed = json.loads(dumped)
-        self.assertTrue(parsed["big"]["headline"]["rt"]["available"])
+        rt = parsed["big"]["headline"]["rt"]
+        self.assertTrue(rt["available"])
+        self.assertNotIn("b", rt)
+        self.assertNotIn("tab", rt)
 
     def test_entry_warns_when_live_opposes_plan_without_changing_code(self):
         big_buy = copy.deepcopy(self.big_live)

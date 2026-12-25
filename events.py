@@ -13,6 +13,8 @@ import os
 import sys
 import urllib.request
 
+import majors as MJ
+
 try:
     from zoneinfo import ZoneInfo
 except ImportError:  # noqa: 古いPython
@@ -86,6 +88,27 @@ def merge(old, new, now):
     return sorted(by.values(), key=lambda e: (e["t"], -e["impact"], e["cur"]))
 
 
+def merge_major(old_major, items):
+    """大きな指標（NFP/CPI/FOMC/BOJ）の日付を貯める（KEEP_DAYS で消さない）。"""
+    seen = set()
+    if isinstance(old_major, list):
+        for m in old_major:
+            if isinstance(m, dict) and m.get("k") in MJ.RELEASE and isinstance(m.get("d"), str):
+                seen.add((m["d"], m["k"]))
+    for e in items:
+        if e.get("impact") != 3:
+            continue
+        k = MJ.kind_of(e.get("cur"), e.get("title"))
+        if k is None:
+            continue
+        try:
+            d = MJ.local_date(k, _utc(e["t"]))
+        except (KeyError, ValueError, TypeError):
+            continue
+        seen.add((d, k))
+    return [{"k": k, "d": d} for d, k in sorted(seen)]
+
+
 def load(path=PATH):
     try:
         with open(path, encoding="utf-8") as f:
@@ -116,9 +139,10 @@ def main(now=None, path=PATH, getter=None):
         except Exception as e:  # noqa: BLE001  取れなければ、前回の予定を残す
             err = str(e)[:160]
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    merged = merge(cur.get("items", []), items, now)
     out = {"ok": bool(items), "error": "" if items else err, "source": "ForexFactory（週間カレンダー）",
            "fetched": stamp if items else cur.get("fetched", ""), "tried": stamp,
-           "items": merge(cur.get("items", []), items, now)}
+           "items": merged, "major": merge_major(cur.get("major", []), merged)}
     with open(path, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
     print(f"指標の予定: {'OK ' + str(len(items)) + '件' if items else '失敗（' + err + '）'} / 保存 {len(out['items'])}件")

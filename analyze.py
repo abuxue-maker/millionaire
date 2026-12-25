@@ -504,7 +504,17 @@ def main():
     pair = a.pair or pair_of(a.data)
     bars_path = a.bars or os.path.join(os.path.dirname(os.path.abspath(a.data)), f"bars1h_{pair}.json")
     bars = timing.load_bars(bars_path)
-    big = bigmove.analyze_big(dates, closes, highs, lows, stmt["level"], blog, live, bars=bars)
+    ev_path = a.events or os.path.join(os.path.dirname(os.path.abspath(a.data)), "events.json")
+    ev_data = None
+    major_tab = None
+    try:
+        import events as EV  # noqa: E402
+        ev_data = EV.load(ev_path)
+        import majors as MJ  # noqa: E402
+        major_tab = MJ.table(ev_data.get("major"))
+    except Exception:  # noqa: BLE001  読めない・失敗しても、指標の表なしで続ける
+        major_tab = None
+    big = bigmove.analyze_big(dates, closes, highs, lows, stmt["level"], blog, live, bars=bars, majors=major_tab)
     import entry  # noqa: E402
     if big.get("available"):
         try:
@@ -524,8 +534,8 @@ def main():
             import events as EV  # noqa: E402
             lv = bigmove.live_usable(live, dates[-1], dt.datetime.now(dt.timezone.utc))
             day = lv["date"] if lv else EV.next_business_day(dates[-1])
-            ev_path = a.events or os.path.join(os.path.dirname(os.path.abspath(a.data)), "events.json")
-            entry.add_events(big.get("entry"), EV.day_check(EV.load(ev_path), pair, day, live=bool(lv)))
+            ev_loaded = ev_data if ev_data is not None else EV.load(ev_path)
+            entry.add_events(big.get("entry"), EV.day_check(ev_loaded, pair, day, live=bool(lv)))
         except Exception as e:  # noqa: BLE001
             en = big.get("entry") or {}
             if en.get("available"):

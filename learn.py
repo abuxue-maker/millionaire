@@ -373,4 +373,4 @@ def learn_range(closes, highs, lows, cellfn):
     return {"adopted": adopted, "half_life": best, "use_range": use_range,
             "loss_new": round(loss_new, 5), "loss_old": round(loss_old, 5),
             "cov_before": cov_before, "cov_after": cov_after, "finals": finals,
-            "_rt": {"scale": s, "base1": _rt_base(1), "base2": _rt_base(2)}}
+            "_rt": {"scale": s, "base1": _rt_base(1), "base2": _rt_base(2), "r": r}}

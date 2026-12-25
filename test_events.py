@@ -11,6 +11,7 @@ sys.path.insert(0, HERE)
 
 import entry as E  # noqa: E402
 import events as EV  # noqa: E402
+import majors as MJ  # noqa: E402
 
 RAW = [
     {"title": "Core Retail Sales m/m", "country": "USD", "date": "2026-12-22T08:30:00-05:00", "impact": "High", "forecast": "-0.1%", "previous": "0.6%"},
@@ -58,6 +59,81 @@ class ParseTests(unittest.TestCase):
             self.assertFalse(ev["ok"])
             self.assertEqual(len(ev["items"]), 5)               # 取れなくても、前回の予定は残す
             self.assertEqual(ev["fetched"], "2026-12-22T01:00:00Z")
+
+    def test_major_accumulates_survives_keep_days_and_failure(self):
+        batch1 = RAW + [
+            {"title": "Non-Farm Employment Change", "country": "USD", "date": "2026-12-22T08:30:00-05:00", "impact": "High"},
+            {"title": "ADP Non-Farm Employment Change", "country": "USD", "date": "2026-12-22T08:15:00-05:00", "impact": "High"},
+            {"title": "CPI m/m", "country": "USD", "date": "2026-12-22T08:30:00-05:00", "impact": "Medium"},
+        ]
+        batch2 = [
+            {"title": "Federal Funds Rate", "country": "USD", "date": "2027-03-17T14:00:00-04:00", "impact": "High"},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "events.json")
+            EV.main(now=T0, path=path, getter=lambda u: json.dumps(batch1))
+            ev1 = EV.load(path)
+            self.assertEqual(ev1["major"], [
+                {"k": "NFP", "d": "2026-12-22"},
+                {"k": "BOJ", "d": "2026-12-23"},
+            ])
+            # KEEP_DAYS より後でも major は消えず、新しい発表が足される
+            t_later = T0 + dt.timedelta(days=EV.KEEP_DAYS + 20)
+            EV.main(now=t_later, path=path, getter=lambda u: json.dumps(batch2))
+            ev2 = EV.load(path)
+            self.assertEqual(len(ev2["items"]), 1)
+            self.assertEqual(ev2["major"], [
+                {"k": "NFP", "d": "2026-12-22"},
+                {"k": "BOJ", "d": "2026-12-23"},
+                {"k": "FOMC", "d": "2027-03-17"},
+            ])
+            # 取得に失敗しても前回の major を残す
+            t_fail = t_later + dt.timedelta(hours=EV.REFRESH_H + 1)
+            EV.main(now=t_fail, path=path, getter=lambda u: (_ for _ in ()).throw(OSError("down")))
+            ev3 = EV.load(path)
+            self.assertFalse(ev3["ok"])
+            self.assertEqual(ev3["major"], ev2["major"])
+
+
+class MajorsTests(unittest.TestCase):
+    def test_table_london_hours_and_jst_label(self):
+        tab = MJ.table()
+        self.assertEqual(tab["2026-07-02"]["NFP"], 13)
+        self.assertEqual(tab["2026-03-11"]["CPI"], 12)          # 米国だけ夏時間
+        self.assertEqual(tab["2026-12-09"]["FOMC"], 19)
+        self.assertEqual(tab["2026-01-23"]["BOJ"], 3)           # 冬時間
+        self.assertEqual(tab["2026-07-31"]["BOJ"], 4)           # 夏時間
+        self.assertEqual(MJ.jst_label("FOMC", "2026-12-09"), "4:00")
+        self.assertEqual(MJ.jst_label("BOJ", "2026-07-31"), "正午ごろ")
+
+    def test_table_dedup_and_broken_extra(self):
+        extra = [
+            None,
+            "broken",
+            {},
+            {"k": "UNKNOWN", "d": "2028-01-05"},
+            {"k": "NFP", "d": "bad-date"},
+            {"k": "NFP", "d": 12345},
+            {"k": "NFP", "d": "2026-07-02"},                    # 既存と重複
+            {"k": "NFP", "d": "2028-07-07"},
+            {"k": "NFP", "d": "2028-07-07"},                    # extra 内で重複
+        ]
+        tab = MJ.table(extra)
+        self.assertEqual(tab["2026-07-02"]["NFP"], 13)
+        self.assertEqual(tab["2028-07-07"]["NFP"], 13)
+        self.assertNotIn("2028-01-05", tab)
+
+    def test_kind_of(self):
+        self.assertEqual(MJ.kind_of("USD", "Non-Farm Employment Change"), "NFP")
+        self.assertIsNone(MJ.kind_of("USD", "ADP Non-Farm Employment Change"))
+        self.assertIsNone(MJ.kind_of("JPY", "Non-Farm Employment Change"))
+        self.assertEqual(MJ.kind_of("USD", "CPI m/m"), "CPI")
+        self.assertEqual(MJ.kind_of("USD", "Core CPI m/m"), "CPI")
+        self.assertEqual(MJ.kind_of("USD", "CPI y/y"), "CPI")
+        self.assertIsNone(MJ.kind_of("USD", "CPI q/q"))
+        self.assertEqual(MJ.kind_of("USD", "Federal Funds Rate"), "FOMC")
+        self.assertEqual(MJ.kind_of("JPY", "BOJ Policy Rate"), "BOJ")
+        self.assertIsNone(MJ.kind_of("USD", "BOJ Policy Rate"))
 
 
 class DayCheckTests(unittest.TestCase):

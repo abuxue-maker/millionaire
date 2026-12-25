@@ -62,6 +62,7 @@ PROGRAM_FILES = (
     "events.py",
     "fetch.py",
     "learn.py",
+    "majors.py",
     "realtime.py",
     "statements.py",
     "timing.py",
