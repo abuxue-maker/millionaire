@@ -25,6 +25,7 @@ DEF_LABEL = {"A": "翌日の終値が±1円以上", "B": "翌日の日中値幅�
 VOLS = ("低", "中", "高")
 N_TESTS_BIG = len(VOLS) * 2 * len(DEFS)
 TIER_LABEL = {0: "通常", 1: "注意", 2: "警戒", 3: "ビッグチャンス"}
+RECHECK_DAYS = 10    # 直近この営業日数の答え合わせは、毎回やり直す（値の確定が遅れることがあるため）
 
 
 def p_one_sided(z):
@@ -207,24 +208,36 @@ def analyze_big(dates, closes, highs, lows, stmt_level, log, live=None, bars=Non
 
 
 # ---------------------------------------------------------------- 記録（毎日の判定と答え合わせ）
+def recheckable(i, n):
+    """記録の日 i の翌日（i+1）が直近 RECHECK_DAYS 営業日以内なら、答え合わせをやり直す。"""
+    return i + 1 < n and i + 1 >= n - RECHECK_DAYS
+
+
 def update_log(log, dates, closes, highs, lows, big):
     """判定を記録し、結果が出たものに答え合わせを付ける。"""
     pos = {d: i for i, d in enumerate(dates)}
+    n = len(dates)
     for e in log:
         i = pos.get(e["date"])
         if i is None:
             continue
-        if e.get("A") is None and i + 1 < len(dates):
-            e["A"] = abs(closes[i + 1] - closes[i]) >= BIG - 1e-9
+        rc = recheckable(i, n)
+        if i + 1 < n:
+            if e.get("A") is None or rc:
+                e["A"] = abs(closes[i + 1] - closes[i]) >= BIG - 1e-9
             h, l = highs[i + 1], lows[i + 1]
-            e["B"] = None if h is None or l is None else (h - l) >= BIG - 1e-9
-        if e.get("hl") and e.get("hlr") is None and i + 1 < len(dates) and highs[i + 1] is not None and lows[i + 1] is not None:
-            e["hlr"] = {"H": round(highs[i + 1], 3), "L": round(lows[i + 1], 3)}
-        if e.get("hd") and e.get("hres") is None and i + 1 < len(dates):
-            diff = closes[i + 1] - closes[i]
-            e["hdiff"] = round(diff, 3)
-            e["hres"] = (diff > 0) == (e["hd"] == "U")
-        if e.get("C") is None and i + 3 < len(dates):
+            if e.get("B") is None or rc:
+                if h is not None and l is not None:
+                    e["B"] = (h - l) >= BIG - 1e-9
+                elif "B" not in e:
+                    e["B"] = None
+            if e.get("hl") and (e.get("hlr") is None or rc) and h is not None and l is not None:
+                e["hlr"] = {"H": round(h, 3), "L": round(l, 3)}
+            if e.get("hd") and (e.get("hres") is None or e.get("hdiff") is None or rc):
+                diff = closes[i + 1] - closes[i]
+                e["hdiff"] = round(diff, 3)
+                e["hres"] = (diff > 0) == (e["hd"] == "U")
+        if i + 3 < n and (e.get("C") is None or i + 3 >= n - RECHECK_DAYS):
             e["C"] = abs(closes[i + 3] - closes[i]) >= BIG - 1e-9
     if big.get("available"):
         last = dates[-1]

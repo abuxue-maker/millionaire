@@ -496,6 +496,13 @@ def add_events(en, chk):
         return en
     import events as EV
     checks = [c for c in en["checks"] if not (c[0] == "info" and c[1].startswith("指標"))]
+    hols = chk.get("holidays") or []
+    if hols:
+        checks.append([
+            "warn",
+            f"休場：この日は{'・'.join(hols)}が休みです。取引が薄く、値が飛んだりスプレッドが広がったりしやすいので、入るなら数量を減らしてください。",
+            "holiday",
+        ])
     curs = "・".join(chk.get("currencies", []))
     a, b = chk.get("start"), chk.get("end")
     span = f"日本時間 {EV.jst(a)}〜{EV.jst(b)}" if a and b else "その日"
@@ -529,14 +536,18 @@ def add_events(en, chk):
 
 # ---------------------------------------------------------------- 記録（毎日の判断と答え合わせ）
 def resolve_log(log, dates, closes, highs, lows, cost, hourly=None):
+    import bigmove as B
     pos = {d: i for i, d in enumerate(dates)}
+    n = len(dates)
     hourly = hourly or {}
     for e in log:
         en = e.get("en")
-        if not en or e.get("enr") is not None:
+        if not en:
             continue
         i = pos.get(e["date"])
-        if i is None or i + 1 >= len(dates) or highs[i + 1] is None or lows[i + 1] is None:
+        if i is None or i + 1 >= n or highs[i + 1] is None or lows[i + 1] is None:
+            continue
+        if e.get("enr") is not None and not B.recheckable(i, n):
             continue
         hb = hourly.get(dates[i + 1])
         if hb:

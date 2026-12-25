@@ -203,6 +203,37 @@ class LogTests(unittest.TestCase):
         E.resolve_log(log, dates, closes, highs, lows, COST, hourly=hourly)
         self.assertEqual(log[0]["enr"], {"f": True, "p": 39.7})       # 始値100.2で買い、100.6で決済
 
+    def test_resolve_log_rechecks_recent_keeps_old_and_none_hl(self):
+        import bigmove as B
+        n = B.RECHECK_DAYS + 5
+        dates = [f"2026-05-{i + 1:02d}" for i in range(n)]
+        c1, h1, l1 = [100.0] * n, [100.5] * n, [99.6] * n
+        en_old = {"s": "U", "m": "limit", "e": 99.8, "x": 99.3, "d": "go"}
+        en_rec = {"s": "U", "m": "limit", "e": 99.8, "x": 99.3, "d": "go"}
+        log = [
+            {"date": dates[0], "en": dict(en_old)},
+            {"date": dates[n - 2], "en": dict(en_rec)},
+        ]
+        # 1) 仮の終値で答え合わせ
+        E.resolve_log(log, dates, c1, h1, l1, COST)
+        self.assertEqual(log[0]["enr"], {"f": True, "p": 19.7})
+        self.assertEqual(log[1]["enr"], {"f": True, "p": 19.7})
+        # 2) 確定した終値で呼び直す: 直近は直り、古い記録と en は変わらない
+        c2 = list(c1)
+        c2[1] = 100.4
+        c2[n - 1] = 100.4
+        E.resolve_log(log, dates, c2, h1, l1, COST)
+        self.assertEqual(log[0]["enr"], {"f": True, "p": 19.7})
+        self.assertEqual(log[1]["enr"], {"f": True, "p": 59.7})
+        self.assertEqual(log[0]["en"], en_old)
+        self.assertEqual(log[1]["en"], en_rec)
+        # 3) 高値・安値が None で呼び直しても、前の enr は消えない
+        h2, l2 = list(h1), list(l1)
+        h2[n - 1] = None
+        l2[n - 1] = None
+        E.resolve_log(log, dates, c2, h2, l2, COST)
+        self.assertEqual(log[1]["enr"], {"f": True, "p": 59.7})
+
 
 class IntegrationTests(unittest.TestCase):
     def test_analyze_writes_entry(self):

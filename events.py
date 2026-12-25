@@ -31,6 +31,20 @@ BEFORE_MIN, AFTER_MIN = 30, 15
 IMPACT = {"high": 3, "medium": 2, "low": 1, "holiday": 0, "non-economic": 0}
 PAIR_CUR = {"usdjpy": ("USD", "JPY"), "eurjpy": ("EUR", "JPY"), "gbpjpy": ("GBP", "JPY")}
 CUR_JA = {"USD": "米", "JPY": "日", "EUR": "欧", "GBP": "英"}
+HOLIDAY_ALWAYS = ("USD", "GBP")   # どの通貨ペアでも、休みなら取引が薄くなる市場
+HOLIDAY_TZ = {
+    "USD": "America/New_York",
+    "GBP": "Europe/London",
+    "EUR": "Europe/Berlin",
+    "JPY": "Asia/Tokyo",
+}
+HOLIDAY_ORDER = ("米国", "英国", "日本", "ドイツ", "フランス", "イタリア", "スペイン", "ユーロ圏")
+EUR_HOLIDAY_COUNTRY = (
+    ("German", "ドイツ"),
+    ("French", "フランス"),
+    ("Italian", "イタリア"),
+    ("Spanish", "スペイン"),
+)
 # 英語の指標名を、よく使う日本語の呼び方にする（含まれる語で判断。上から順に見る。長い語を先に置く）
 TITLE_JA = [
     ("Non-Farm Employment Change", "雇用統計（非農業部門雇用者数）"), ("Unemployment Rate", "失業率"),
@@ -179,13 +193,60 @@ def jst(s):
     return f"{t.month}/{t.day} {t.hour}:{t.minute:02d}"
 
 
+def _holiday_country(cur, title):
+    if cur == "USD":
+        return "米国"
+    if cur == "GBP":
+        return "英国"
+    if cur == "JPY":
+        return "日本"
+    if cur == "EUR":
+        for key, name in EUR_HOLIDAY_COUNTRY:
+            if key in title:
+                return name
+        return "ユーロ圏"
+    return None
+
+
+def holidays(items, pair, day):
+    """通貨ペアの2通貨と主要市場（米国・英国）について、現地の日付が day の休場国を返す。"""
+    if not isinstance(items, (list, tuple)):
+        return []
+    curs = set(PAIR_CUR.get(pair, PAIR_CUR["usdjpy"])) | set(HOLIDAY_ALWAYS)
+    found = set()
+    for e in items:
+        if not isinstance(e, dict):
+            continue
+        cur, title, t_str = e.get("cur"), e.get("title"), e.get("t")
+        if not (isinstance(cur, str) and isinstance(title, str) and isinstance(t_str, str)):
+            continue
+        cur = cur.strip().upper()
+        if cur not in curs or "Bank Holiday" not in title:
+            continue
+        try:
+            t_utc = _utc(t_str)
+        except (ValueError, TypeError):
+            continue
+        tz_name = HOLIDAY_TZ.get(cur)
+        if tz_name and ZoneInfo is not None:
+            local_day = t_utc.astimezone(ZoneInfo(tz_name)).date().isoformat()
+        else:
+            local_day = t_utc.date().isoformat()
+        if local_day != day:
+            continue
+        name = _holiday_country(cur, title)
+        if name:
+            found.add(name)
+    return [name for name in HOLIDAY_ORDER if name in found]
+
+
 def day_check(ev, pair, day, now=None, live=False):
     """その日（ロンドンの1日）の、通貨ペアに関わる指標と、判定に使う情報。"""
     now = now or dt.datetime.now(dt.timezone.utc)
     curs = PAIR_CUR.get(pair, PAIR_CUR["usdjpy"])
     a, b = london_window(day)
     res = {"day": day, "currencies": list(curs), "start": a.strftime("%Y-%m-%dT%H:%M:%SZ"),
-           "end": b.strftime("%Y-%m-%dT%H:%M:%SZ"), "items": [], "ok": False, "state": "unknown"}
+           "end": b.strftime("%Y-%m-%dT%H:%M:%SZ"), "items": [], "holidays": [], "ok": False, "state": "unknown"}
     items = ev.get("items") or []
     try:
         fetched = _utc(ev.get("fetched", ""))
@@ -196,6 +257,7 @@ def day_check(ev, pair, day, now=None, live=False):
         res["reason"] = ev.get("error") or "予定を取得できていません"
         return res
     res["ok"] = True
+    res["holidays"] = holidays(items, pair, day)
     day_items = [e for e in items if a <= _utc(e["t"]) < b and e["cur"] in curs and e["impact"] >= 2]
     for e in day_items:
         t = _utc(e["t"])

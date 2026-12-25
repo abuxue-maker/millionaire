@@ -180,6 +180,63 @@ class DayCheckTests(unittest.TestCase):
         self.assertEqual(EV.next_business_day("2026-12-18"), "2026-12-21")
 
 
+class HolidayTests(unittest.TestCase):
+    def test_holidays_christmas_order_and_ignored_currencies(self):
+        items = [
+            {"t": "2026-12-25T07:00:00Z", "cur": "CHF", "title": "Bank Holiday", "impact": 0},
+            {"t": "2026-12-25T07:01:00Z", "cur": "EUR", "title": "French Bank Holiday", "impact": 0},
+            {"t": "2026-12-25T07:02:00Z", "cur": "EUR", "title": "German Bank Holiday", "impact": 0},
+            {"t": "2026-12-25T07:03:00Z", "cur": "EUR", "title": "Italian Bank Holiday", "impact": 0},
+            {"t": "2026-12-25T08:00:00Z", "cur": "GBP", "title": "Bank Holiday", "impact": 0},
+            {"t": "2026-12-25T13:00:00Z", "cur": "USD", "title": "Bank Holiday", "impact": 0},
+            {"t": "2026-12-25T00:00:00Z", "cur": "AUD", "title": "Bank Holiday", "impact": 0},
+            {"t": "2026-12-24T07:02:00Z", "cur": "EUR", "title": "German Bank Holiday", "impact": 0},
+            None,
+            "broken",
+            {"t": "not-a-date", "cur": "USD", "title": "Bank Holiday"},
+            {"cur": "USD", "title": "Bank Holiday"},
+        ]
+        self.assertEqual(EV.holidays(items, "usdjpy", "2026-12-25"), ["米国", "英国"])
+        self.assertEqual(EV.holidays(items, "eurjpy", "2026-12-25"), ["米国", "英国", "ドイツ", "フランス", "イタリア"])
+        self.assertEqual(EV.holidays(items, "gbpjpy", "2026-12-25"), ["米国", "英国"])
+        extra = [
+            {"t": "2026-12-25T07:04:00Z", "cur": "EUR", "title": "Bank Holiday"},
+            {"t": "2026-12-25T07:05:00Z", "cur": "EUR", "title": "Spanish Bank Holiday"},
+            {"t": "2026-12-25T07:06:00Z", "cur": "EUR", "title": "German Bank Holiday"},   # 重複
+        ]
+        self.assertEqual(
+            EV.holidays(items + extra, "eurjpy", "2026-12-25"),
+            ["米国", "英国", "ドイツ", "フランス", "イタリア", "スペイン", "ユーロ圏"],
+        )
+
+    def test_holidays_japan_previous_utc_day(self):
+        jp_items = [
+            {"t": "2026-12-31T15:00:00Z", "cur": "JPY", "title": "Bank Holiday"},
+            {"t": "2026-12-31T23:00:00Z", "cur": "JPY", "title": "Bank Holiday"},
+            {"t": "2026-12-31T21:00:00Z", "cur": "AUD", "title": "Bank Holiday"},
+            {"t": "2027-01-01T07:00:00Z", "cur": "CHF", "title": "Bank Holiday"},
+        ]
+        self.assertEqual(EV.holidays(jp_items, "usdjpy", "2027-01-01"), ["日本"])
+        self.assertEqual(EV.holidays(jp_items, "usdjpy", "2026-12-31"), [])
+
+    def test_day_check_holidays_and_unknown(self):
+        ev = {
+            "fetched": "2026-12-25T01:00:00Z",
+            "items": [
+                {"t": "2026-12-25T07:02:00Z", "cur": "EUR", "title": "German Bank Holiday", "ja": "German Bank Holiday", "impact": 0},
+                {"t": "2026-12-25T08:00:00Z", "cur": "GBP", "title": "Bank Holiday", "ja": "Bank Holiday", "impact": 0},
+                {"t": "2026-12-25T13:00:00Z", "cur": "USD", "title": "Bank Holiday", "ja": "Bank Holiday", "impact": 0},
+            ],
+        }
+        now = dt.datetime(2026, 12, 25, 2, 0, tzinfo=dt.timezone.utc)
+        r = EV.day_check(ev, "usdjpy", "2026-12-25", now=now)
+        self.assertEqual((r["state"], r["items"], r["holidays"]), ("clear", [], ["米国", "英国"]))
+        r_eu = EV.day_check(ev, "eurjpy", "2026-12-25", now=now)
+        self.assertEqual((r_eu["state"], r_eu["items"], r_eu["holidays"]), ("clear", [], ["米国", "英国", "ドイツ"]))
+        r_unk = EV.day_check({}, "usdjpy", "2026-12-25", now=now)
+        self.assertEqual((r_unk["state"], r_unk["holidays"]), ("unknown", []))
+
+
 class AddEventsTests(unittest.TestCase):
     def en(self, code="go"):
         return {"available": True, "code": code, "label": E.DECISION_LABEL[code], "summary": "s。", "side": "U",
@@ -209,6 +266,32 @@ class AddEventsTests(unittest.TestCase):
         self.assertEqual((en["code"], en["log_row"]["d"], en["base"]["code"]), ("go", "small", "go"))
         en_u = E.add_events(self.en(), {**base, "state": "unknown", "items": [{**item, "state": "done"}], "reason": "x"})
         self.assertEqual((en_u["code"], en_u["log_row"]["d"]), ("go", "go"))
+
+    def test_holiday_warning_does_not_change_decision(self):
+        base = {"currencies": ["USD", "JPY"], "start": "2026-12-25T00:00:00Z", "end": "2026-12-26T00:00:00Z",
+                "state": "clear", "items": []}
+        en_plain = E.add_events(self.en(), {**base, "holidays": []})
+        en_hol = E.add_events(self.en(), {**base, "holidays": ["米国", "英国"]})
+        self.assertFalse(any(len(c) == 3 and c[2] == "holiday" for c in en_plain["checks"]))
+        self.assertEqual(len(en_hol["checks"]), len(en_plain["checks"]) + 1)
+        self.assertEqual(
+            en_hol["checks"][-2],
+            ["warn", "休場：この日は米国・英国が休みです。取引が薄く、値が飛んだりスプレッドが広がったりしやすいので、入るなら数量を減らしてください。", "holiday"],
+        )
+        self.assertEqual(en_hol["checks"][-1][2], "event")
+        self.assertEqual(en_hol["code"], en_plain["code"])
+        self.assertEqual(en_hol.get("half"), en_plain.get("half"))
+        self.assertEqual(en_hol["log_row"], en_plain["log_row"])
+
+        item = {"t": "2026-12-25T13:30:00Z", "cur": "USD", "ja": "小売売上高", "impact": 3, "jst": "12/25 22:30", "state": "ahead"}
+        en_a0 = E.add_events(self.en(), {**base, "state": "ahead", "items": [item], "holidays": []})
+        en_a1 = E.add_events(self.en(), {**base, "state": "ahead", "items": [item], "holidays": ["日本"]})
+        self.assertEqual(len(en_a1["checks"]), len(en_a0["checks"]) + 1)
+        self.assertEqual(en_a1["checks"][-2][0], "warn")
+        self.assertEqual(en_a1["checks"][-2][2], "holiday")
+        self.assertIn("日本が休みです", en_a1["checks"][-2][1])
+        self.assertEqual((en_a1["code"], en_a1.get("half"), en_a1["log_row"]),
+                         (en_a0["code"], en_a0.get("half"), en_a0["log_row"]))
 
 
 class TakeProfitTests(unittest.TestCase):

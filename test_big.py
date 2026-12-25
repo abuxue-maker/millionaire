@@ -216,6 +216,87 @@ class BigMoveTests(unittest.TestCase):
         self.assertEqual(log[0]["en"], en1)
         self.assertEqual((log[0]["tier"], log[0]["level"]), (2, 3))
 
+    def test_recheckable_boundaries(self):
+        self.assertEqual(B.RECHECK_DAYS, 10)
+        n = 15
+        self.assertFalse(B.recheckable(3, n))
+        self.assertTrue(B.recheckable(4, n))
+        self.assertTrue(B.recheckable(13, n))
+        self.assertFalse(B.recheckable(14, n))
+
+    def test_update_log_rechecks_recent_and_keeps_old_and_none_hl(self):
+        n = B.RECHECK_DAYS + 5
+        d = [f"2026-05-{i + 1:02d}" for i in range(n)]
+        c1 = [100.0] * n
+        h1 = [100.4] * n
+        l1 = [99.7] * n
+        hl_pred = {"h": [100.2, 100.5, 100.9], "l": [99.1, 99.5, 99.8]}
+        en_pred = {"s": "U", "m": "limit", "e": 99.5, "x": 99.0, "t": None, "d": "go"}
+        old_i, mid_i, rec_i = 0, 2, n - 4
+        # n=15 のとき n - RECHECK_DAYS = 5。old_i=0 は対象外、
+        # mid_i=2 は翌日(3)が対象外で3日後(5)だけ C の対象、rec_i=11 はすべて対象。
+        log = [
+            {"date": d[old_i], "tier": 1, "level": 1, "vol": "中", "zone": False,
+             "hd": "U", "hp": 0.55, "hl": dict(hl_pred), "en": dict(en_pred), "A": None, "B": None, "C": None},
+            {"date": d[mid_i], "tier": 1, "level": 1, "vol": "中", "zone": False,
+             "hd": "U", "hp": 0.55, "hl": dict(hl_pred), "en": dict(en_pred), "A": None, "B": None, "C": None},
+            {"date": d[rec_i], "tier": 2, "level": 2, "vol": "高", "zone": True,
+             "hd": "U", "hp": 0.56, "hl": dict(hl_pred), "en": dict(en_pred), "A": None, "B": None, "C": None},
+        ]
+        # 1) 仮の終値・高値・安値で答え合わせ
+        B.update_log(log, d, c1, h1, l1, {"available": False})
+        for row in log:
+            self.assertFalse(row["A"])
+            self.assertFalse(row["B"])
+            self.assertFalse(row["C"])
+            self.assertEqual(row["hdiff"], 0.0)
+            self.assertFalse(row["hres"])
+            self.assertEqual(row["hlr"], {"H": 100.4, "L": 99.7})
+
+        # 2) 確定した値で呼び直す
+        c2, h2, l2 = list(c1), list(h1), list(l1)
+        c2[old_i + 1], h2[old_i + 1], l2[old_i + 1] = 102.0, 102.5, 99.0
+        c2[old_i + 3], h2[old_i + 3], l2[old_i + 3] = 102.0, 102.5, 99.0
+        c2[mid_i + 3] = 102.0
+        c2[rec_i + 1], h2[rec_i + 1], l2[rec_i + 1] = 101.5, 101.8, 100.2
+        c2[rec_i + 3] = 101.8
+        B.update_log(log, d, c2, h2, l2, {"available": False})
+
+        # RECHECK_DAYS より古い記録は変わらない
+        self.assertFalse(log[0]["A"])
+        self.assertFalse(log[0]["B"])
+        self.assertFalse(log[0]["C"])
+        self.assertEqual(log[0]["hdiff"], 0.0)
+        self.assertFalse(log[0]["hres"])
+        self.assertEqual(log[0]["hlr"], {"H": 100.4, "L": 99.7})
+
+        # mid_i は翌日分は変わらないが、3日後が直近の C だけ直る
+        self.assertFalse(log[1]["A"])
+        self.assertFalse(log[1]["B"])
+        self.assertTrue(log[1]["C"])
+        self.assertEqual(log[1]["hdiff"], 0.0)
+        self.assertFalse(log[1]["hres"])
+        self.assertEqual(log[1]["hlr"], {"H": 100.4, "L": 99.7})
+
+        # 直近の記録は答え合わせが直り、予想の側は変わらない
+        self.assertTrue(log[2]["A"])
+        self.assertTrue(log[2]["B"])
+        self.assertTrue(log[2]["C"])
+        self.assertEqual(log[2]["hdiff"], 1.5)
+        self.assertTrue(log[2]["hres"])
+        self.assertEqual(log[2]["hlr"], {"H": 101.8, "L": 100.2})
+        self.assertEqual((log[2]["tier"], log[2]["level"], log[2]["hd"], log[2]["hp"]), (2, 2, "U", 0.56))
+        self.assertEqual(log[2]["hl"], hl_pred)
+        self.assertEqual(log[2]["en"], en_pred)
+
+        # 3) 高値・安値が None で呼び直しても、前の B・hlr は消えない
+        h3, l3 = list(h2), list(l2)
+        h3[rec_i + 1] = None
+        l3[rec_i + 1] = None
+        B.update_log(log, d, c2, h3, l3, {"available": False})
+        self.assertTrue(log[2]["B"])
+        self.assertEqual(log[2]["hlr"], {"H": 101.8, "L": 100.2})
+
 
 class HeadlineTests(unittest.TestCase):
     def test_sign_states_and_counts(self):

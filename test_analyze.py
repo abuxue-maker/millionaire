@@ -121,6 +121,37 @@ class Log(unittest.TestCase):
         log = A.add_today(log, dates, cl)            # 二重に追加されない
         self.assertEqual(len(log), n0 + len(A.THRESHOLDS) * A.KMAX)
 
+    def test_resolve_log_rechecks_recent_and_keeps_old(self):
+        import bigmove as B
+        n = B.RECHECK_DAYS + 5
+        dates = [f"2026-05-{i + 1:02d}" for i in range(n)]
+        c1 = [100.0] * n
+        log = [
+            {"date": dates[0], "thr": 0.5, "k": 1, "actual": None,
+             "dir_pred": "U", "dir_base": "U", "vol_pred": "M", "vol_base": "S"},
+            {"date": dates[n - 2], "thr": 0.5, "k": 1, "actual": None,
+             "dir_pred": "U", "dir_base": "D", "vol_pred": "M", "vol_base": "S"},
+        ]
+        A.resolve_log(log, dates, c1)
+        self.assertEqual((log[0]["actual"], log[0]["diff"], log[0]["dir_hit"], log[0]["vol_hit"]), ("S", 0.0, None, False))
+        self.assertEqual((log[1]["actual"], log[1]["diff"], log[1]["dir_hit"], log[1]["vol_hit"]), ("S", 0.0, None, False))
+
+        c2 = list(c1)
+        c2[1] = 100.8
+        c2[n - 1] = 100.8
+        A.resolve_log(log, dates, c2)
+        # RECHECK_DAYS より古い記録は変わらない
+        self.assertEqual((log[0]["actual"], log[0]["target_date"], log[0]["diff"]), ("S", dates[1], 0.0))
+        self.assertIsNone(log[0]["dir_hit"])
+        self.assertFalse(log[0]["vol_hit"])
+        # 直近の記録は確定した終値で直る
+        self.assertEqual((log[1]["actual"], log[1]["target_date"], log[1]["diff"]), ("U", dates[n - 1], 0.8))
+        self.assertTrue(log[1]["dir_hit"])
+        self.assertFalse(log[1]["dir_base_hit"])
+        self.assertTrue(log[1]["vol_hit"])
+        self.assertFalse(log[1]["vol_base_hit"])
+        self.assertEqual((log[1]["dir_pred"], log[1]["vol_pred"]), ("U", "M"))
+
     def test_analyze_output_shape(self):
         dates, cl = closes_of(synth(3000, 6))
         res = A.analyze(dates, cl, [], "sample", True)

@@ -299,12 +299,17 @@ def live_predict(s, k, counts, base):
 
 
 def resolve_log(log, dates, closes):
+    root = os.path.dirname(os.path.abspath(__file__))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import bigmove as B
     pos = {d: i for i, d in enumerate(dates)}
+    n = len(dates)
     for e in log:
-        if e.get("actual") is not None:
-            continue
         j = pos.get(e["date"])
-        if j is None or j + 1 >= len(dates):
+        if j is None or j + 1 >= n:
+            continue
+        if e.get("actual") is not None and not B.recheckable(j, n):
             continue
         diff = closes[j + 1] - closes[j]
         a = classify(diff, e["thr"])
