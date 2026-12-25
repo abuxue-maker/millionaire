@@ -357,6 +357,20 @@ def learn_range(closes, highs, lows, cellfn):
         row = apply_mults([row], m)[0]
         finals[h] = {"hi": row["hi"], "lo": row["lo"], "n": len(uh), "mult": m,
                      "cov_recent": coverage(rows[-CAL_WIN:])}
+
+    def _rt_base(h):
+        if adopted:
+            rows = walks[(best, h)]
+            out, m = {}, None
+            for k, row in enumerate(rows):
+                if m is None or k % REFIT == 0:
+                    m = side_mults(rows[max(0, k - CAL_WIN):k])
+                adj = apply_mults([row], m)[0]
+                out[row["i"]] = {"hi": adj["hi"], "lo": adj["lo"]}
+            return out
+        return {row["i"]: {"hi": row["hi"], "lo": row["lo"]} for row in olds[h]}
+
     return {"adopted": adopted, "half_life": best, "use_range": use_range,
             "loss_new": round(loss_new, 5), "loss_old": round(loss_old, 5),
-            "cov_before": cov_before, "cov_after": cov_after, "finals": finals}
+            "cov_before": cov_before, "cov_after": cov_after, "finals": finals,
+            "_rt": {"scale": s, "base1": _rt_base(1), "base2": _rt_base(2)}}

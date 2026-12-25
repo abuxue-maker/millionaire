@@ -424,6 +424,24 @@ def analyze(dates, closes, log, source, is_sample, big=None):
     }
 
 
+def write_json(path, obj):
+    """同じフォルダの一時ファイルに書いてから置き換える（読み取り中に途中が見えないように）。"""
+    abs_path = os.path.abspath(path)
+    parent = os.path.dirname(abs_path)
+    os.makedirs(parent, exist_ok=True)
+    tmp = os.path.join(parent, f".{os.path.basename(abs_path)}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, abs_path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def pair_of(path):
     """データのファイル名から通貨ペアを判断する（eurjpy.csv → eurjpy）。分からなければドル円。"""
     name = os.path.basename(path).lower()
@@ -466,11 +484,10 @@ def main():
     if not a.no_log:
         log = resolve_log(log, dates, closes)
         log = add_today(log, dates, closes)
-        os.makedirs(os.path.dirname(os.path.abspath(a.pred)), exist_ok=True)
-        with open(a.pred, "w", encoding="utf-8") as f:
-            json.dump(log, f, ensure_ascii=False, separators=(",", ":"))
+        write_json(a.pred, log)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import bigmove  # noqa: E402
+    import timing  # noqa: E402
 
     stmt = statements_info(a.stmt, dates[-1])
     blog = []
@@ -484,12 +501,11 @@ def main():
                 live = json.load(f)
         except ValueError:
             live = None
-    big = bigmove.analyze_big(dates, closes, highs, lows, stmt["level"], blog, live)
-    import entry  # noqa: E402
     pair = a.pair or pair_of(a.data)
-    import timing  # noqa: E402
     bars_path = a.bars or os.path.join(os.path.dirname(os.path.abspath(a.data)), f"bars1h_{pair}.json")
     bars = timing.load_bars(bars_path)
+    big = bigmove.analyze_big(dates, closes, highs, lows, stmt["level"], blog, live, bars=bars)
+    import entry  # noqa: E402
     if big.get("available"):
         try:
             big["entry"] = entry.build(dates, closes, highs, lows, big, stmt["level"], pair,
@@ -518,8 +534,7 @@ def main():
         blog = bigmove.update_log(blog, dates, closes, highs, lows, big)
         blog = entry.resolve_log(blog, dates, closes, highs, lows, entry.COSTS.get(pair, entry.COSTS["usdjpy"]),
                                  hourly=dict(timing.group_days(bars)))
-        with open(a.big_log, "w", encoding="utf-8") as f:
-            json.dump(blog, f, ensure_ascii=False, separators=(",", ":"))
+        write_json(a.big_log, blog)
         if big.get("available"):
             big["record"] = bigmove.record_summary(blog, big["base"])
             big["headline"]["record"] = bigmove.record_head(blog)
@@ -528,9 +543,7 @@ def main():
                 big["entry"]["record"] = entry.record(blog)
     big["stmt"] = stmt
     result = analyze(dates, closes, log, source, is_sample, big)
-    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-    with open(a.out, "w", encoding="utf-8") as f:
-        json.dump(result, f, ensure_ascii=False, separators=(",", ":"))
+    write_json(a.out, result)
     print(f"OK: {len(dates)}日分 / 最終 {dates[-1]} / 出力 {a.out}")
     return 0
 

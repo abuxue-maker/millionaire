@@ -13,6 +13,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import urllib.request
 
 try:
@@ -44,6 +45,7 @@ PAIRS = {
 
 HOURLY_MIN_BARS = 12
 YAHOO_HOURLY = "https://query1.finance.yahoo.com/v8/finance/chart/{yahoo}?interval=1h&range=730d"
+YAHOO_LIVE = "https://query1.finance.yahoo.com/v8/finance/chart/{yahoo}?interval=5m&range=2d"
 
 
 def http_get(url, timeout=30, tries=2):
@@ -180,6 +182,33 @@ def fix_close_timing(days, opens, closes, highs, lows, today=None):
     return out
 
 
+def _extract_live(d, max_range, rows=None):
+    """Yahooのchart結果から進行中の日足（いまの値・ここまでの高値と安値）を作る。取れなければ空辞書。"""
+    try:
+        meta = d["meta"]
+        off = meta.get("gmtoffset", 0)
+        mt = int(meta["regularMarketTime"])
+        day = dt.datetime.fromtimestamp(mt + off, dt.timezone.utc).date()
+        start = dt.datetime(day.year, day.month, day.day, tzinfo=dt.timezone.utc).timestamp()
+        price = float(meta["regularMarketPrice"])
+        hi_, lo_ = (rows or {}).get(day.isoformat(), (None, None, None, None))[1:3]
+        hi_ = float(meta.get("regularMarketDayHigh") or hi_)
+        lo_ = float(meta.get("regularMarketDayLow") or lo_)
+        if 50 < price < 300 and 0 <= hi_ - lo_ <= max_range and lo_ - 1e-9 <= price <= hi_ + 1e-9:
+            return {
+                "ok": True,
+                "date": day.isoformat(),
+                "price": round(price, 4),
+                "high": round(hi_, 4),
+                "low": round(lo_, 4),
+                "elapsed": round(min(1.0, max(0.0, (mt + off - start) / 86400)), 4),
+                "time": dt.datetime.fromtimestamp(mt, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+    except (KeyError, TypeError, ValueError):
+        pass
+    return {}
+
+
 def _yahoo_one(url, pair="usdjpy"):
     cfg = PAIRS[pair]
     d = json.loads(http_get(url))["chart"]["result"][0]
@@ -205,67 +234,17 @@ def _yahoo_one(url, pair="usdjpy"):
         rows[day] = (float(c), h, l, None if rc is None else float(rc))
     # 進行中の日足（いまの値・ここまでの高値と安値）。取れなければ空のまま
     LIVE.clear()
-    try:
-        meta = d["meta"]
-        mt = int(meta["regularMarketTime"])
-        day = dt.datetime.fromtimestamp(mt + off, dt.timezone.utc).date()
-        start = dt.datetime(day.year, day.month, day.day, tzinfo=dt.timezone.utc).timestamp()
-        price = float(meta["regularMarketPrice"])
-        hi_, lo_ = rows.get(day.isoformat(), (None, None, None, None))[1:3]
-        hi_ = float(meta.get("regularMarketDayHigh") or hi_)
-        lo_ = float(meta.get("regularMarketDayLow") or lo_)
-        if 50 < price < 300 and 0 <= hi_ - lo_ <= cfg["max_range"] and lo_ - 1e-9 <= price <= hi_ + 1e-9:
-            LIVE.update({"ok": True, "date": day.isoformat(), "price": round(price, 4),
-                         "high": round(hi_, 4), "low": round(lo_, 4),
-                         "elapsed": round(min(1.0, max(0.0, (mt + off - start) / 86400)), 4),
-                         "time": dt.datetime.fromtimestamp(mt, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
-    except (KeyError, TypeError, ValueError):
-        LIVE.clear()
+    LIVE.update(_extract_live(d, cfg["max_range"], rows=rows))
     return rows, f"Yahoo Finance ({cfg['yahoo']} 日足終値)"
 
 
-def hourly_days(data, today):
-    """Yahooの1時間足（chart JSON）から、ロンドン時間の1日ごとの [close, high, low] を作る。"""
-    ts = data.get("timestamp") or []
-    q = data["indicators"]["quote"][0]
-    cl = q.get("close") or []
-    hi = q.get("high") or []
-    lo = q.get("low") or []
-    tz_ny = None
+def _london_tz():
     if ZoneInfo is not None:
         try:
-            tz_ny = ZoneInfo("America/New_York")
+            return ZoneInfo("Europe/London")
         except Exception:  # noqa: BLE001
-            tz_ny = None
-    if tz_ny is None:
-        tz_ny = dt.timezone(dt.timedelta(hours=-5))
-    by_day = {}
-    for t, c, h, l in zip(ts, cl, hi, lo):
-        if t is None or c is None or h is None or l is None:
-            continue
-        day = local_day(t, "Europe/London")
-        if day.weekday() >= 5 or (day.month, day.day) in ((12, 25), (1, 1)):
-            continue
-        dstr = day.isoformat()
-        if today is not None and dstr >= today:
-            continue
-        ny = dt.datetime.fromtimestamp(t, tz_ny)
-        wd = ny.weekday()
-        if (wd == 4 and ny.hour >= 17) or wd == 5 or (wd == 6 and ny.hour < 17):
-            continue
-        by_day.setdefault(dstr, []).append((t, float(c), float(h), float(l)))
-    out = {}
-    for dstr in sorted(by_day):
-        bars = by_day[dstr]
-        if len(bars) < HOURLY_MIN_BARS:
-            continue
-        bars.sort(key=lambda b: b[0])
-        out[dstr] = [
-            round(bars[-1][1], 4),
-            round(max(b[2] for b in bars), 4),
-            round(min(b[3] for b in bars), 4),
-        ]
-    return out
+            pass
+    return dt.timezone.utc
 
 
 def _ny_tz():
@@ -275,6 +254,62 @@ def _ny_tz():
         except Exception:  # noqa: BLE001
             pass
     return dt.timezone(dt.timedelta(hours=-5))
+
+
+def hourly_days(data, today):
+    """Yahooの1時間足（chart JSON）から、ロンドン時間の1日ごとの [close, high, low] を作る。"""
+    ts = data.get("timestamp") or []
+    q = data["indicators"]["quote"][0]
+    n = len(ts)
+    op, cl, hi, lo = (q.get(k) or [None] * n for k in ("open", "close", "high", "low"))
+    tz_lon = _london_tz()
+    tz_ny = _ny_tz()
+    by_day = {}
+    first_bar = {}
+    for t, o, c, h, l in zip(ts, op, cl, hi, lo):
+        if t is None:
+            continue
+        if o is None and c is None and h is None and l is None:
+            continue
+        lon = dt.datetime.fromtimestamp(t, tz_lon)
+        day = lon.date()
+        dstr = day.isoformat()
+        # 次の日の0時台の始値を借りるため、today や休場日も含めて各日の最初の足を控えておく
+        if dstr not in first_bar or t < first_bar[dstr][0]:
+            first_bar[dstr] = (t, lon.hour, o)
+        if c is None or h is None or l is None:
+            continue
+        if day.weekday() >= 5 or (day.month, day.day) in ((12, 25), (1, 1)):
+            continue
+        if today is not None and dstr >= today:
+            continue
+        ny = dt.datetime.fromtimestamp(t, tz_ny)
+        wd = ny.weekday()
+        if (wd == 4 and ny.hour >= 17) or wd == 5 or (wd == 6 and ny.hour < 17):
+            continue
+        by_day.setdefault(dstr, []).append((t, float(c), float(h), float(l), lon.hour))
+    out = {}
+    for dstr in sorted(by_day):
+        bars = by_day[dstr]
+        if len(bars) < HOURLY_MIN_BARS:
+            continue
+        bars.sort(key=lambda b: b[0])
+        close = bars[-1][1]
+        high = max(b[2] for b in bars)
+        low = min(b[3] for b in bars)
+        # Yahooの1時間足は日の終わり（ロンドン22時・23時台）が遅れて入ることがあり、
+        # そのままだと途中の足の終値がその日の終値になってしまう。
+        # 月〜木で23時台の足がないときは、次の暦日の0時台の始値（その日の終わりとほぼ同じ値）を
+        # 終値として借り、終値が外に出ないよう高値・安値にも含める。
+        day = dt.date.fromisoformat(dstr)
+        if day.weekday() < 4 and bars[-1][4] != 23:
+            nxt = first_bar.get((day + dt.timedelta(days=1)).isoformat())
+            if nxt is not None and nxt[1] == 0 and nxt[2] is not None:
+                close = float(nxt[2])
+                high = max(high, close)
+                low = min(low, close)
+        out[dstr] = [round(close, 4), round(high, 4), round(low, 4)]
+    return out
 
 
 def hourly_bars(data, now_ts, max_range):
@@ -335,6 +370,39 @@ def fix_live_range(live, data, max_range):
         return
     live["high"] = round(max([live["price"]] + [b[1] for b in bars]), 4)
     live["low"] = round(min([live["price"]] + [b[2] for b in bars]), 4)
+
+
+def from_yahoo_live(pair="usdjpy"):
+    """Yahooの5分足（直近2日）から現在値を取り、ここまでの高値・安値をその日の分だけで直す。"""
+    cfg = PAIRS[pair]
+    url = YAHOO_LIVE.format(yahoo=cfg["yahoo"])
+    res = json.loads(http_get(url, timeout=10, tries=2))["chart"]["result"][0]
+    live = _extract_live(res, cfg["max_range"])
+    if not live.get("ok"):
+        raise ValueError("現在値のデータを作れませんでした")
+    fix_live_range(live, res, cfg["max_range"])
+    return live
+
+
+def _write_live(live_path, data):
+    """live ファイルを、同じフォルダの一時ファイルに書いてから置き換える（読込中に壊れないように）。"""
+    folder = os.path.dirname(os.path.abspath(live_path))
+    os.makedirs(folder, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=folder, prefix=".live_", suffix=".tmp", delete=False
+        ) as f:
+            tmp_path = f.name
+            json.dump(data, f)
+        os.replace(tmp_path, live_path)
+    except Exception:
+        if tmp_path:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
 
 
 def from_yahoo_hourly(pair, today, now_ts=None):
@@ -438,14 +506,25 @@ def drop_bad(rows, neighbor_check=False):
     return out
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("--pair", choices=list(PAIRS), default="usdjpy")
-    pair = p.parse_args().pair
+    p.add_argument("--live-only", action="store_true")
+    args = p.parse_args(argv)
+    pair = args.pair
     cfg = PAIRS[pair]
+    live_path = os.path.join(ROOT, cfg["live"])
+    if args.live_only:
+        try:
+            live = from_yahoo_live(pair=pair)
+            _write_live(live_path, live)
+            print(f"OK: {cfg['label']} 現在値 {live['price']} ({live['time']})")
+            return 0
+        except Exception as e:  # noqa: BLE001
+            print(f"{cfg['label']}の現在値を取得できませんでした: {e}", file=sys.stderr)
+            return 1
     csv_path = os.path.join(ROOT, cfg["csv"])
     src_path = os.path.join(ROOT, cfg["src"])
-    live_path = os.path.join(ROOT, cfg["live"])
     hourly_path = os.path.join(ROOT, cfg["hourly"])
     sources = [from_yahoo, from_stooq]
     if cfg["fred"]:
@@ -504,8 +583,7 @@ def main():
                     w.writerow([d, f"{c:.4f}", "" if h is None else f"{h:.4f}", "" if l is None else f"{l:.4f}"])
             with open(src_path, "w", encoding="utf-8") as f:
                 f.write(name)
-            with open(live_path, "w", encoding="utf-8") as f:
-                json.dump(dict(LIVE) if fn is from_yahoo and LIVE else {"ok": False}, f)
+            _write_live(live_path, dict(LIVE) if fn is from_yahoo and LIVE else {"ok": False})
             print(f"OK: {name} / {len(rows)}日分 / 最終 {max(rows)}")
             return 0
         except Exception as e:  # noqa: BLE001

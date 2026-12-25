@@ -87,14 +87,14 @@ a{color:var(--accent)}
 .head{border-radius:16px;padding:16px;margin:0 0 12px;background:var(--card);border:1px solid var(--line)}
 .head .when{font-size:13px;color:var(--sub);margin:0}
 .head .call{font-size:40px;font-weight:800;line-height:1.2;margin:2px 0}
-.head .call.U{color:var(--up)} .head .call.D{color:var(--dn)}
+.head .call.U{color:var(--up)} .head .call.D{color:var(--dn)} .head .call.N{color:var(--text)}
 .head .call small{font-size:18px;font-weight:600;color:var(--sub);margin-left:8px}
 .pbar{display:flex;height:16px;border-radius:8px;overflow:hidden;margin:8px 0 2px;background:var(--track)}
 .pbar .u{background:var(--up)} .pbar .d{background:var(--dn)}
 .pbar-l{display:flex;justify-content:space-between;font-size:12px;color:var(--sub)}
 .row{margin:10px 0 0;font-size:14.5px}
 .call2{font-size:26px;font-weight:800;margin:0}
-.call2.U{color:var(--up)} .call2.D{color:var(--dn)}
+.call2.U{color:var(--up)} .call2.D{color:var(--dn)} .call2.N{color:var(--text)}
 .call2 small{font-size:15px;font-weight:600;color:var(--sub);margin-left:6px}
 .livebar{background:var(--chancebg);border-radius:10px;padding:8px 10px;margin:0 0 10px;font-size:13.5px}
 .livebar.off{color:var(--sub);font-size:12.5px}
@@ -184,8 +184,8 @@ let D = null;
 const st = {thr:"0.5", k:"2", win:"all"};
 
 const $ = (id) => document.getElementById(id);
-const pct = (x, d=1) => (x === null || x === undefined) ? "—" : (x*100).toFixed(d) + "%";
-const sgn = (x) => (x > 0 ? "+" : x < 0 ? "−" : "±") + Math.abs(x).toFixed(2);
+const pct = (x, d=1) => Number.isFinite(x) ? (x*100).toFixed(d) + "%" : "—";
+const sgn = (x) => Number.isFinite(x) ? (x > 0 ? "+" : x < 0 ? "−" : "±") + Math.abs(x).toFixed(2) : "—";
 const md = (s) => s.slice(5).replace("-", "/");
 
 function seg(el, items, key){
@@ -313,7 +313,7 @@ function jpDate(iso){
   const d = new Date(iso + "T00:00:00Z");
   return `${d.getUTCMonth()+1}/${d.getUTCDate()}（${"日月火水木金土"[d.getUTCDay()]}）`;
 }
-const fx = (v) => v.toFixed(2);
+const fx = (v) => Number.isFinite(v) ? v.toFixed(2) : "—";
 function hlHtml(b, note){
   if (!b) return '<div class="note">高値・安値の予想は、データ不足のため出せません（取得元に高値・安値がない場合など）。</div>';
   return `<div class="row" style="margin-top:6px">高値の予想：<b>${fx(b.high.mid)}</b>　<span class="note" style="display:inline">（10回中8回は ${fx(b.high.lo)}〜${fx(b.high.hi)}）</span></div>
@@ -419,19 +419,27 @@ function applyClock(E, T, now){
     events: evOut
   };
 }
+// 上の確率が 50%±この幅未満（48%より大きく52%より小さい）なら「ほぼ五分」と表示する
+const EVEN_MARGIN = 0.02;
 function renderHead(){
   const h = D.big && D.big.headline, el = $("head");
   if (!h){ el.innerHTML = '<div class="head"><div class="note">結論を計算できません（データ不足）。</div></div>'; return; }
   const live = h.live;
   const d1 = live ? live.date : nextBizISO(D.meta.last_date), d2 = nextBizISO(d1);
   const up = h.dir === "U", p = up ? h.p_up : h.p_down;
+  const even1 = Math.abs(h.p_up - 0.5) < EVEN_MARGIN;
+  const cls1 = even1 ? "N" : h.dir;
+  const call1 = even1 ? `ほぼ五分<small>上 ${pct(h.p_up,0)}</small>` : `${up ? "▲ 上寄り" : "▼ 下寄り"}<small>${pct(p,0)}</small>`;
   const d2o = h.day2, up2 = d2o.p_up >= 0.5, p2 = up2 ? d2o.p_up : 1 - d2o.p_up;
+  const even2 = Math.abs(d2o.p_up - 0.5) < EVEN_MARGIN;
+  const cls2 = even2 ? "N" : (up2 ? "U" : "D");
+  const call2 = even2 ? `ほぼ五分<small>上 ${pct(d2o.p_up,0)}</small>` : `${up2 ? "▲ 上寄り" : "▼ 下寄り"}<small>${pct(p2,0)}</small>`;
   const STR = ["ほぼ五分（差はごくわずか）", "弱（検証では、偶然と区別できません）", "強（過去の検証で再現した偏りがあります）"];
   const CODE = ["short", "chance", "edge"];
   const m = h.mag && h.mag.next;
   const A = D.big.defs && D.big.defs.A;
   const w = h.walk || {n: 0}, rec = h.record, cv = h.cover;
-  const ln = h.learn || {}, lnr = ln.range, lnd = ln.dir, rh = h.record_hl;
+  const ln = h.learn || {}, lnr = ln.range, lnd = ln.dir, rh = h.record_hl, rt = h.rt || {};
   const hlTxt = (a) => (a && a.n) ? `${a.n}日：高値が範囲内 ${a.high_in}回（${pct(a.high_in/a.n,0)}）、安値が範囲内 ${a.low_in}回（${pct(a.low_in/a.n,0)}）。中央の予想とのずれ 高値 ${fx(a.high_err)}円・安値 ${fx(a.low_err)}円` : "まだ記録がありません";
   let lrn = "";
   if (lnr || lnd){
@@ -451,16 +459,48 @@ function renderHead(){
       <table><tr><th>項目</th><th>結果</th><th>誤差（旧→新）</th></tr>${rows.join("")}${cov||""}${mm||""}</table>
       <div class="note">新方式は、学習に使っていない後半の検証で、旧方式より誤差が小さいときだけ採用します（毎回、自動で比べ直します）。誤差は小さいほど良い値です。${lnr ? "古いデータの重みは、" + hlv(lnr.half_life) + "。" : ""}上下の確率は、当たっていなければ五分に近づけるので、数字が50%に寄るのは正常です。</div>`;
   }
+  let rth = "";
+  if (rt && rt.available){
+    const nEv = Number.isFinite(rt.n_eval) ? Math.round(rt.n_eval) : "—";
+    const fmtLoss = (x) => Number.isFinite(x) ? x.toFixed(4) : "—";
+    const fmtPip = (x) => Number.isFinite(x) ? (x * 100).toFixed(1) + "pip" : "—";
+    const dirSt = rt.adopted_dir ? "<b>新方式を採用</b>" : "旧方式のまま";
+    const rngSt = rt.adopted_range ? "<b>新方式を採用</b>" : "旧方式のまま";
+    const rtRows = [
+      `<tr><td>上下の誤差</td><td>${dirSt}</td><td class="mono">${fmtLoss(rt.loss_dir_old)} → ${fmtLoss(rt.loss_dir_new)}</td></tr>`,
+      `<tr><td>当日の高値・安値の誤差</td><td>${rngSt}</td><td class="mono">${fmtPip(rt.loss_r1_old)} → ${fmtPip(rt.loss_r1_new)}</td></tr>`,
+      `<tr><td>翌日の高値・安値の誤差</td><td>${rngSt}</td><td class="mono">${fmtPip(rt.loss_r2_old)} → ${fmtPip(rt.loss_r2_new)}</td></tr>`,
+      `<tr><td>範囲に入った割合（当日・新方式）</td><td colspan="2" class="mono">${pct(rt.in80, 0)}（すでについた高値・安値を含むので、80%より高めに出ます）</td></tr>`
+    ].join("");
+    const calRows = Array.isArray(rt.calib)
+      ? rt.calib.filter(c => c && Number.isFinite(c.n) && c.n > 0 && Number.isFinite(c.said) && Number.isFinite(c.hit))
+          .map(c => `<tr><td>${pct(c.said, 0)}と言った予想は、実際に${pct(c.hit, 0)}当たりました</td><td class="mono">${Math.round(c.n)}件</td></tr>`)
+          .join("")
+      : "";
+    rth = `<p class="q" style="margin-top:12px">現在値を使う予想の検証（後半${nEv}日）</p>
+      <table><tr><th>項目</th><th>結果</th><th>誤差（旧→新）</th></tr>${rtRows}</table>
+      ${calRows ? `<table style="margin-top:6px"><tr><th>予想の強さごとの正直さ（新方式）</th><th>件数</th></tr>${calRows}</table>` : ""}
+      <div class="note">学習に使っていない後半の日数で、旧方式と比べた結果です。誤差は小さいほど良い値で、旧方式より小さいときだけ新方式を採用します。</div>`;
+  }
   const rhh = rh && (rh.all.n || rh.last30.n) ? `<p class="q" style="margin-top:12px">直近30日の予想と実際（当日の高値・安値）</p><div class="note" style="margin:0">${hlTxt(rh.last30)}<br>全期間：${hlTxt(rh.all)}</div><div class="note">「範囲内」は、10回中8回の範囲に実際の値が入った回数です。80%前後なら、範囲が正確です。</div>` : "";
   const ec = applyClock(D.big && D.big.entry, D.big && D.big.timing, Date.now());
   const staleBar = ec && ec.stale && ec.events && ec.events.day ? `<div class="banner">この予想は ${mdDay(ec.events.day)} の分です。新しい日の予想は、次の更新で出ます。</div>` : "";
   let liveBar;
   if (live){
-    const ago = Math.max(0, Math.round((Date.now() - Date.parse(live.time)) / 60000));
-    liveBar = `<div class="livebar">現在値 <b>${fx(live.price)}</b>（前日終値 ${fx(h.c0)} 比 ${sgn(live.diff)}円）／ ここまでの高値 ${fx(live.high)}・安値 ${fx(live.low)}<br><span class="note">価格の時刻は${ago}分前（更新は数時間あくことがあります）。当日の ${Math.round(live.elapsed*100)}% が経過。</span></div>`;
+    const rawAgo = Math.round((Date.now() - Date.parse(live.time)) / 60000);
+    const agoTxt = Number.isFinite(rawAgo) ? `${Math.max(0, rawAgo)}分前` : "—";
+    const gapNote = document.getElementById("localUpdateWrap") ? "" : "（更新は数時間あくことがあります）";
+    const elTxt = Number.isFinite(live.elapsed) ? `${Math.round(live.elapsed*100)}%` : "—";
+    liveBar = `<div class="livebar">現在値 <b>${fx(live.price)}</b>（前日終値 ${fx(h.c0)} 比 ${sgn(live.diff)}円）／ ここまでの高値 ${fx(live.high)}・安値 ${fx(live.low)}<br><span class="note">価格の時刻は${agoTxt}${gapNote}。当日の ${elTxt} が経過。</span></div>`;
   } else {
     liveBar = '<div class="livebar off">現在値を取得できていません。日足の確定値だけで予想しています。</div>';
   }
+  const liveDesc = live ? (rt.adopted_dir
+    ? `<div class="note" style="margin:0">前日終値（${fx(h.c0)}）より${even1 || up ? "上" : "下"}で終わる確率です。いまの値と残り時間から計算しています。</div>`
+    : '<div class="note" style="margin:0">現在値を反映した確率です（ランダムウォークの近似）。</div>') : "";
+  const liveWarn = live
+    ? `<div class="note" style="margin:2px 0 0">⚠ いまの値から上がる・下がる確率ではありません。いまの値から終値までの向きは、ほぼ五分です${Number.isFinite(live.cont) ? `（過去、同じ時刻に、それまでと同じ向きへ進んだのは ${pct(live.cont, 0)}）` : ""}。</div>`
+    : "";
   const mv = m ? `<div class="row" style="font-size:13.5px">1日の動きの目安：<b style="font-size:15px">${fx(m.median)}円</b>（約${Math.round(m.median*100)}pip）。10回中9回は${fx(m.p90)}円以内。${A && A.available ? `1円以上動く確率は<b style="font-size:15px">${pct(A.p,0)}</b>（通常 ${pct(A.base,0)}）。` : ""}<div class="note">${h.mag_basis}のときの、過去の実績です。</div></div>` : "";
   const ver = w.n ? `<div class="note">過去の検証（後半30%）：上下の的中率 ${pct(w.hit)}、毎日「上」と答えた場合 ${pct(w.always_up)}（現在値を使わない統計だけの成績）。</div>` : "";
   const liv = (rec && rec.all.n) ? `<div class="note">実績（記録開始後）：${rec.all.hit}/${rec.all.n}（${pct(rec.all.hit/rec.all.n,0)}）、毎日「上」なら ${rec.all.always_up}/${rec.all.n}。</div>` : '<div class="note">実績：まだ答え合わせの記録がありません。毎営業日、1件ずつ貯まります。</div>';
@@ -475,16 +515,17 @@ function renderHead(){
       ${staleBar}
       ${liveBar}
       <p class="when"><b>当日 ${jpDate(d1)}</b> の終値は、前日終値より…</p>
-      <div class="call ${h.dir}">${up ? "▲ 上寄り" : "▼ 下寄り"}<small>${pct(p,0)}</small></div>
-      ${live ? '<div class="note" style="margin:0">現在値を反映した確率です（ランダムウォークの近似）。</div>' : ""}
+      <div class="call ${cls1}">${call1}</div>
+      ${liveDesc}
+      ${liveWarn}
       ${pbarHtml(h.p_up)}
       ${hlHtml(h.hl1)}
       <div class="sec" style="margin-top:14px">
         <p class="when"><b>翌日 ${jpDate(d2)}</b> の終値は、当日の終値より…</p>
-        <div class="call2 ${up2 ? "U" : "D"}">${up2 ? "▲ 上寄り" : "▼ 下寄り"}<small>${pct(p2,0)}</small></div>
+        <div class="call2 ${cls2}">${call2}</div>
         <div class="note" style="margin:0">当日が上がれば、翌日は上寄り ${pct(d2o.given_up,0)}。当日が下がれば、翌日は上寄り ${pct(d2o.given_down,0)}。</div>
         ${hlHtml(h.hl2)}
-        <div class="note">翌日の高値・安値は、前日終値（${fx(h.c0)}）からの動きを、2日分まとめて見たものです。</div>
+        <div class="note">${live && rt.adopted_range ? "翌日の高値・安値は、いまの値からの動きで計算しています。" : `翌日の高値・安値は、前日終値（${fx(h.c0)}）からの動きを、2日分まとめて見たものです。`}</div>
       </div>
       <div class="row">根拠：<span class="badge ${CODE[h.strength]}" style="margin:0 0 0 4px">${STR[h.strength]}</span></div>
       ${mv}${ver}${liv}
@@ -498,6 +539,7 @@ function renderHead(){
         ${bk ? `<p class="q" style="margin-top:12px">過去の予想別に、実際に上がった割合</p><table><tr><th>予想</th><th>日数</th><th>実際に上昇</th></tr>${bk}</table><div class="note">予想が当たっているなら、「上寄り」の行が高く、「下寄り」の行が低くなります。差がなければ、予想に意味はありません。</div>` : ""}
         ${cvh}
         ${lrn}
+        ${rth}
         ${rhh}
         ${rr ? `<p class="q" style="margin-top:12px">最近の答え合わせ</p>${rr}` : ""}
       </details>
@@ -727,10 +769,42 @@ $("segPair").querySelectorAll("button").forEach(b => {
 window.addEventListener("hashchange", () => location.reload());
 const LOADED_AT = Date.now();
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && Date.now() - LOADED_AT >= 10 * 60000) {
+  if (!window.compassAuto && document.visibilityState === "visible" && Date.now() - LOADED_AT >= 10 * 60000) {
     location.reload();
   }
 });
+
+function renderKeepState(data){
+  const openBefore = Array.from(document.querySelectorAll("details"), el => el.open);
+  const sx = window.scrollX || document.documentElement.scrollLeft || 0;
+  const sy = window.scrollY || document.documentElement.scrollTop || 0;
+  const hScrolls = [];
+  document.querySelectorAll("*").forEach(el => {
+    if (el.id === "chips" || el === document.documentElement || el === document.body) return;
+    if (el.scrollLeft > 0) {
+      const cls = typeof el.className === "string" ? el.className : "";
+      const same = Array.from(document.querySelectorAll(el.tagName)).filter(x => (typeof x.className === "string" ? x.className : "") === cls);
+      hScrolls.push({el, id: el.id, tag: el.tagName, cls, idx: same.indexOf(el), total: same.length, left: el.scrollLeft});
+    }
+  });
+  init(data);
+  const detsAfter = document.querySelectorAll("details");
+  if (detsAfter.length === openBefore.length) {
+    detsAfter.forEach((el, i) => { el.open = openBefore[i]; });
+  }
+  hScrolls.forEach(s => {
+    if (s.el.isConnected) {
+      s.el.scrollLeft = s.left;
+    } else if (s.id && $(s.id)) {
+      $(s.id).scrollLeft = s.left;
+    } else {
+      const same = Array.from(document.querySelectorAll(s.tag)).filter(x => (typeof x.className === "string" ? x.className : "") === s.cls);
+      if (same.length === s.total && same[s.idx]) same[s.idx].scrollLeft = s.left;
+    }
+  });
+  window.scrollTo(sx, sy);
+}
+window.compass = {pair: PAIR, file: PCFG.file, render: renderKeepState};
 
 fetch(PCFG.file + "?v=" + Date.now()).then(r => {
   if (!r.ok) throw new Error(r.status);

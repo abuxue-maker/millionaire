@@ -29,6 +29,21 @@
 
 以後、月〜土の日本時間 9:30・13:30・17:30 に自動更新されます。
 
+## 手元の Mac だけで更新する
+- Finder で `更新.command` をダブルクリックすると、最新データを取得してブラウザで画面が開きます。
+- 画面の右下に「今すぐ更新」ボタンが出ます。押すとその場で最新データを取り直します。
+- 画面を開いている間は、初期設定では1分ごとに現在値を取り直して予測を計算し直します。自動更新の間隔は画面右下の選択欄で変えられます（自動更新なしにもできます）。公開サイトはこれまでどおり数時間ごとの更新です。
+- 開いたターミナルの窓を閉じると終了します。
+- GitHub への接続やログインは不要です（価格・発言・指標の取得にインターネット接続は必要です）。
+- 手元で更新した結果は、公開サイトには反映されません。
+- 手元のデータと記録は `local/` フォルダに保存されます。リポジトリ側のデータ（`data.json`）のほうが新しくなると、次回の起動時にそちらに置き換わります。
+- **iPhone から開く（家でも外出先でも）**:
+  - Mac と iPhone の両方で Tailscale をオンにしておくと、家でも外出先でも Tailscale のアドレス1つで開けます（Tailscale の Funnel のようなインターネット全体への公開は使いません）。
+  - 手順: Mac で `更新.command` を開いたままにする → Mac の画面の「iPhone で開く」に出るアドレスを iPhone の Safari で開く → 共有 →「ホーム画面に追加」。
+  - 使える条件: Mac が起動していて（ふたを開けて、電源につなぐのがよい）インターネットにつながっていること、`更新.command` を開いたままにすること、iPhone の Tailscale がオンであること。
+  - 合言葉入りのアドレスは、自分だけのものなので人に渡さないでください。
+  - Mac を使えないときは、今までの公開サイトを使ってください。
+
 ## 結論カード（画面の一番上）
 - 当日と翌日の2日分を出します。当日は、取得できた現在値と、ここまでの高値・安値を反映します（`live.json`）。
 - 高値・安値の予想は、同じ状態だったときの過去の実績から出し、「10回中8回の範囲」と、その検証（実際に範囲内に入った割合）を表示します。
@@ -106,8 +121,12 @@
 - `bigmove.py` : ビッグチャンス判定
 - `entry.py` : エントリー判断（売買ルールの検証・判定・記録）
 - `timing.py` : 時間帯の分析（1時間足）
+- `realtime.py` : 現在値と残り時間から、当日・翌日の予測を計算
 - `events.py` : 経済指標の予定の取得と判定 → `events.json`
 - `bars1h_usdjpy.json` / `bars1h_eurjpy.json` / `bars1h_gbpjpy.json` : 確定した1時間足（fetch.pyが追記。[時刻(UTC秒), 始値, 高値, 安値, 終値]）
 - `analyze.py` : 集計・判定・予測の記録 → `data.json`, `predictions.json`, `bigmoves.json`
 - `index.html` : 表示ページ
-- `test_analyze.py`, `test_big.py`, `test_entry.py`, `test_timing.py`, `test_events.py`, `sample.py` : テスト（`python -I test_analyze.py`）
+- `local.py` : 手元の Mac だけでデータを取得・分析し、画面を開くサーバー（`local/` フォルダ内で実行）
+- `更新.command` : Finder からダブルクリックで `local.py` を開くスクリプト
+- `test_local.py` : `local.py` のテスト（`python -I test_local.py`）
+- `test_analyze.py`, `test_big.py`, `test_entry.py`, `test_timing.py`, `test_events.py`, `test_realtime.py`, `sample.py` : テスト（`python -I test_analyze.py`）

@@ -166,7 +166,7 @@ def direction_note(tier, level, zone_now):
     return base
 
 
-def analyze_big(dates, closes, highs, lows, stmt_level, log, live=None):
+def analyze_big(dates, closes, highs, lows, stmt_level, log, live=None, bars=None):
     n = len(closes)
     v5, v20, zone = features(closes)
     ev = events(closes, highs, lows)
@@ -197,7 +197,9 @@ def analyze_big(dates, closes, highs, lows, stmt_level, log, live=None):
     for k in DEFS:
         vals = [ev[k][i] for i in idx if ev[k][i] is not None]
         base_rates[k] = round(sum(vals) / len(vals), 4) if vals else None
-    hl = headline(closes, idx, cell, v5, zone, cuts, highs, lows, live_usable(live, dates[-1], dt.datetime.now(dt.timezone.utc)), dates[-1])
+    hl = headline(closes, idx, cell, v5, zone, cuts, highs, lows,
+                  live_usable(live, dates[-1], dt.datetime.now(dt.timezone.utc)), dates[-1],
+                  dates=dates, bars=bars)
     return {"available": True, "headline": hl, "tier": tier, "label": TIER_LABEL[tier], "reasons": reasons,
             "level": stmt_level, "state": state, "defs": defs, "base": base_rates,
             "direction_note": direction_note(tier, stmt_level, bool(zone[cur])),
@@ -366,7 +368,7 @@ def magnitude(closes, members):
     return {"next": blk(d1), "d3": blk(d3)}
 
 
-def headline(closes, idx, cell, v5, zone, cuts, highs=None, lows=None, live=None, last_date=None):
+def headline(closes, idx, cell, v5, zone, cuts, highs=None, lows=None, live=None, last_date=None, dates=None, bars=None):
     s = sign_states(closes)
     split = int(len(s) * 0.7)
     cnts = {k: count_sign(s, k, 0, len(s))[0] for k in HEAD_K}
@@ -422,6 +424,7 @@ def headline(closes, idx, cell, v5, zone, cuts, highs=None, lows=None, live=None
     cn = {k: count_sign(s, k, 0, len(s))[0] for k in HEAD_K}
     out["day2"] = two_day(cn, up / tot, s, p1, lam)
     # 高値・安値
+    lr = None
     if highs is not None and any(h is not None for h in highs):
         obs = (live["high"], live["low"]) if live else None
         out["hl1"] = hl_block(hl_offsets(closes, highs, lows, same, 1), c0, obs)
@@ -454,6 +457,84 @@ def headline(closes, idx, cell, v5, zone, cuts, highs=None, lows=None, live=None
             learn_rep["range_error"] = str(e)[:120]
     else:
         out["hl1"] = out["hl2"] = out["hl1_stat"] = out["cover"] = None
+    # 現在値を使う新方式（残り時間で計算）の評価と反映
+    if bars and dates:
+        try:
+            import realtime as RT
+            rt_data = (lr or {}).get("_rt") if lr else None
+            if not rt_data or not rt_data.get("scale"):
+                out["rt"] = {"available": False, "reason": "値幅の予想データがありません"}
+                if live:
+                    out["live"]["cont"] = None
+            else:
+                sigma_cache = {}
+
+                def sigma_of(j):
+                    c = cell_of(j, v5, zone, cuts)
+                    if c is None:
+                        return 0.0
+                    if c not in sigma_cache:
+                        mem = [k for k in idx if cell_of(k, v5, zone, cuts) == c]
+                        if len(mem) < 100:
+                            mem = [k for k in idx if cell_of(k, v5, zone, cuts) and cell_of(k, v5, zone, cuts)[0] == c[0]]
+                        ds = [closes[k + 1] - closes[k] for k in mem if k + 1 < len(closes)]
+                        if len(ds) > 30:
+                            m = sum(ds) / len(ds)
+                            sigma_cache[c] = math.sqrt(sum((x - m) ** 2 for x in ds) / len(ds))
+                        else:
+                            sigma_cache[c] = 0.0
+                    return sigma_cache[c]
+
+                rt_res = RT.build(dates, closes, highs, lows, bars, rt_data["scale"],
+                                  up / tot, sigma_of, rt_data["base1"], rt_data["base2"])
+                if rt_res.get("available"):
+                    rt_summary = {k: rt_res[k] for k in (
+                        "available", "adopted_dir", "adopted_range", "n_eval", "n_days",
+                        "loss_dir_old", "loss_dir_new", "loss_r1_old", "loss_r1_new",
+                        "loss_r2_old", "loss_r2_new", "calib", "in80", "k")}
+                    new_p1 = new_day2 = new_hl1 = new_hl2 = None
+                    cont_val = None
+                    if live:
+                        x_now = live["elapsed"] * 24.0
+                        cont_val = rt_res["cont"].get(round(x_now))
+                        s_now = rt_data["scale"][-1]
+                        if s_now is not None and s_now > 0:
+                            if rt_res["adopted_dir"]:
+                                new_p1 = RT.prob_up(p_up, live["price"], c0, s_now, x_now, rt_res["tab"])
+                                new_day2 = two_day(cn, up / tot, s, new_p1, lam)
+                            if rt_res["adopted_range"]:
+                                rg = RT.ranges(live["price"], live["high"], live["low"], s_now, x_now, rt_res["tab"])
+                                if rg is not None:
+                                    note_rt = "いまの値と、残り時間のふだんの動きから計算しています"
+
+                                    def rt_blk(r):
+                                        return {"n": rt_res["n_days"], "note": note_rt,
+                                                "high": {k: round(v, 3) for k, v in zip(("lo", "mid", "hi"), r["hi"])},
+                                                "low": {k: round(v, 3) for k, v in zip(("lo", "mid", "hi"), r["lo"])}}
+
+                                    new_hl1 = rt_blk(rg["d1"])
+                                    if rg.get("d2") is not None:
+                                        new_hl2 = rt_blk(rg["d2"])
+                    out["rt"] = rt_summary
+                    if live:
+                        out["live"]["cont"] = cont_val
+                        if new_p1 is not None:
+                            out["live"]["p_up_old"] = round(p1, 4)
+                            p1 = new_p1
+                            out["live"]["p_up_live"] = round(p1, 4)
+                            out.update({"dir": "U" if p1 >= 0.5 else "D",
+                                        "p_up": round(p1, 4), "p_down": round(1 - p1, 4)})
+                            out["day2"] = new_day2
+                        if new_hl1 is not None:
+                            out["hl1"] = new_hl1
+                        if new_hl2 is not None:
+                            out["hl2"] = new_hl2
+                else:
+                    out["rt"] = {k: rt_res[k] for k in ("available", "n_days", "reason") if k in rt_res}
+                    if live:
+                        out["live"]["cont"] = None
+        except Exception as e:  # noqa: BLE001  新方式に失敗しても、今までの方式で続ける
+            out["rt"] = {"available": False, "reason": str(e)[:120]}
     return out
 
 

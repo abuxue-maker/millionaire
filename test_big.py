@@ -409,6 +409,105 @@ class FetchLiveTests(unittest.TestCase):
         fetch.fix_live_range(empty, data(bars), 15.0)
         self.assertEqual(empty, {})
 
+    def test_hourly_days_borrows_next_day_open_when_late_bars_missing(self):
+        import datetime as dt
+        import fetch
+
+        def ts(y, mo, d, h, m=0):
+            return int(dt.datetime(y, mo, d, h, m, tzinfo=dt.timezone.utc).timestamp())
+
+        def data(bars):
+            return {"timestamp": [b[0] for b in bars],
+                    "indicators": {"quote": [{
+                        "open": [b[1] for b in bars],
+                        "high": [b[2] for b in bars],
+                        "low": [b[3] for b in bars],
+                        "close": [b[4] for b in bars],
+                    }]}}
+
+        # 22時・23時台が欠けた木曜(2026-12-10)で、次の日(today=2026-12-11)の0時台の始値が終値になる
+        thu_missing = [(ts(2026, 12, 10, h), 207.0, 207.2, 206.9, 207.067) for h in range(22)]
+        fri_open_low = [(ts(2026, 12, 11, 0), 206.741, 206.9, 206.7, 206.8)]
+        out = fetch.hourly_days(data(thu_missing + fri_open_low), today="2026-12-11")
+        self.assertEqual(out, {"2026-12-10": [206.741, 207.2, 206.741]})
+
+        # 置き換えた終値が高値より高いときは、高値も広がる
+        fri_open_high = [(ts(2026, 12, 11, 0), 207.5, 207.6, 207.4, 207.55)]
+        out_hi = fetch.hourly_days(data(thu_missing + fri_open_high), today="2026-12-11")
+        self.assertEqual(out_hi, {"2026-12-10": [207.5, 207.5, 206.9]})
+
+    def test_hourly_days_keeps_close_with_23h_or_friday_or_no_0h(self):
+        import datetime as dt
+        import fetch
+
+        def ts(y, mo, d, h, m=0):
+            return int(dt.datetime(y, mo, d, h, m, tzinfo=dt.timezone.utc).timestamp())
+
+        def data(bars):
+            return {"timestamp": [b[0] for b in bars],
+                    "indicators": {"quote": [{
+                        "open": [b[1] for b in bars],
+                        "high": [b[2] for b in bars],
+                        "low": [b[3] for b in bars],
+                        "close": [b[4] for b in bars],
+                    }]}}
+
+        # 23時台がある日は、次の日の始値に関係なく、今と同じ
+        thu_full = [(ts(2026, 12, 10, h), 207.0, 207.2, 206.9, 207.05) for h in range(24)]
+        fri_open = [(ts(2026, 12, 11, 0), 209.0, 209.1, 208.9, 209.0)]
+        out = fetch.hourly_days(data(thu_full + fri_open), today="2026-12-11")
+        self.assertEqual(out, {"2026-12-10": [207.05, 207.2, 206.9]})
+
+        # 金曜日は23時台がなくても置き換えない
+        fri_bars = [(ts(2026, 12, 11, h), 207.0, 207.2, 206.9, 207.0) for h in range(22)]
+        sat_open = [(ts(2026, 12, 12, 0), 209.0, 209.1, 208.9, 209.0)]
+        out_fri = fetch.hourly_days(data(fri_bars + sat_open), today="2026-12-14")
+        self.assertEqual(out_fri, {"2026-12-11": [207.0, 207.2, 206.9]})
+
+        # 次の日の0時台の足がない、または始値がないときは、今と同じ
+        thu_missing = [(ts(2026, 12, 10, h), 207.0, 207.2, 206.9, 207.067) for h in range(22)]
+        fri_1h = [(ts(2026, 12, 11, 1), 206.741, 206.9, 206.7, 206.8)]
+        self.assertEqual(
+            fetch.hourly_days(data(thu_missing + fri_1h), today="2026-12-11"),
+            {"2026-12-10": [207.067, 207.2, 206.9]},
+        )
+        fri_0h_no_open = [(ts(2026, 12, 11, 0), None, 206.9, 206.7, 206.8)]
+        self.assertEqual(
+            fetch.hourly_days(data(thu_missing + fri_0h_no_open), today="2026-12-11"),
+            {"2026-12-10": [207.067, 207.2, 206.9]},
+        )
+
+    def test_hourly_days_uses_london_time_in_summer(self):
+        import datetime as dt
+        import fetch
+
+        def ts(y, mo, d, h, m=0):
+            return int(dt.datetime(y, mo, d, h, m, tzinfo=dt.timezone.utc).timestamp())
+
+        def data(bars):
+            return {"timestamp": [b[0] for b in bars],
+                    "indicators": {"quote": [{
+                        "open": [b[1] for b in bars],
+                        "high": [b[2] for b in bars],
+                        "low": [b[3] for b in bars],
+                        "close": [b[4] for b in bars],
+                    }]}}
+
+        # 夏時間（BST = UTC+1）:
+        # 水曜(2026-07-08)は UTC 22:00 がロンドン23時台 → 次の日の始値（UTC 23:00 = ロンドン7/9 0時台）で置き換えない
+        wed_full = [(ts(2026, 7, 8, h), 157.4, 157.8, 157.1, 157.5) for h in range(23)]
+        # 木曜(2026-07-09)はロンドン0時〜21時台まで（UTC 7/8 23:00 と 7/9 0:00〜20:00）で22時・23時台が欠けている
+        thu_missing = [(ts(2026, 7, 8, 23), 159.0, 159.1, 158.8, 159.0)] + [
+            (ts(2026, 7, 9, h), 159.0, 159.1, 158.8, 159.0) for h in range(21)
+        ]
+        # 次の日（today=2026-07-10）のロンドン0時台は UTC 2026-07-09 23:00
+        fri_0h = [(ts(2026, 7, 9, 23), 159.5, 159.6, 159.4, 159.5)]
+        out = fetch.hourly_days(data(wed_full + thu_missing + fri_0h), today="2026-07-10")
+        self.assertEqual(out, {
+            "2026-07-08": [157.5, 157.8, 157.1],
+            "2026-07-09": [159.5, 159.5, 158.8],
+        })
+
     def test_yahoo_live_parsing(self):
         import datetime as dt
         import json

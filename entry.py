@@ -411,6 +411,13 @@ def build(dates, closes, highs, lows, big, stmt_level, pair="usdjpy", live=None,
     zone = bool((big.get("state") or {}).get("zone"))
     code, method, tp, g, checks, summary = decide(side, p, h.get("strength", 0), bt, stmt_level, zone,
                                               big.get("tier", 0), live)
+    if live and side:
+        p_live = h.get("p_up")
+        if p_live is not None and ((side == "U" and p_live < 0.4) or (side == "D" and p_live > 0.6)):
+            msg = (f"いまの値動き：現在値を反映すると、前日終値より上で終わる確率は{p_live * 100:.0f}%です。"
+                   f"計画の向き（{SIDE_LABEL[side]}）と逆に動いています。")
+            at = next((idx for idx, c in enumerate(checks) if len(c) > 1 and c[1].startswith("指標")), len(checks))
+            checks.insert(at, ["warn", msg])
     base_code, _, _, _, _, base_summary = decide(side, p, h.get("strength", 0), bt, stmt_level, zone,
                                                  big.get("tier", 0), None)
     c0 = closes[-1]

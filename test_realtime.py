@@ -1,0 +1,278 @@
+"""現在値を使う予測（realtime.py）と連携箇所のテスト。python3 -I test_realtime.py"""
+import copy
+import datetime as dt
+import json
+import math
+import os
+import random
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import analyze as A  # noqa: E402
+import bigmove as BM  # noqa: E402
+import entry as E  # noqa: E402
+import learn as LN  # noqa: E402
+import realtime as RT  # noqa: E402
+import timing as TM  # noqa: E402
+
+
+def synth_market(n_daily=1100, n_bar_days=320, seed=42):
+    """乱数の種を固定した疑似データ（日足と、末尾 n_bar_days 日分の1時間足）。"""
+    rnd = random.Random(seed)
+    tz = TM._london()
+    day = dt.date(2020, 1, 6)
+    price = 140.0
+    sig2 = 0.36
+    r_prev = 0.0
+    dates, closes, highs, lows, bars = [], [], [], [], []
+    bar_start = n_daily - n_bar_days
+    while len(dates) < n_daily:
+        if day.weekday() < 5:
+            idx = len(dates)
+            sig2 = 0.01 + 0.08 * (r_prev ** 2) + 0.88 * sig2
+            sd = max(0.2, min(1.5, math.sqrt(sig2)))
+            if idx < bar_start:
+                r = rnd.gauss(0.0, sd)
+                nc = max(80.0, price + r)
+                hi = max(price, nc) + abs(rnd.gauss(0.0, sd * 0.3))
+                lo = min(price, nc) - abs(rnd.gauss(0.0, sd * 0.3))
+            else:
+                step_sd = sd / math.sqrt(24.0)
+                p = price
+                day_bars = []
+                for h in range(24):
+                    t = int(dt.datetime(day.year, day.month, day.day, h, 0, tzinfo=tz).timestamp())
+                    o = p
+                    c = max(80.0, o + rnd.gauss(0.0, step_sd))
+                    bh = max(o, c) + abs(rnd.gauss(0.0, step_sd * 0.4))
+                    bl = min(o, c) - abs(rnd.gauss(0.0, step_sd * 0.4))
+                    bar = (t, round(o, 4), round(bh, 4), round(bl, 4), round(c, 4))
+                    day_bars.append(bar)
+                    p = c
+                bars.extend(day_bars)
+                nc = day_bars[-1][4]
+                hi = max(b[2] for b in day_bars)
+                lo = min(b[3] for b in day_bars)
+            dates.append(day.isoformat())
+            closes.append(round(nc, 4))
+            highs.append(round(hi, 4))
+            lows.append(round(lo, 4))
+            r_prev = nc - price
+            price = nc
+        day += dt.timedelta(days=1)
+    return dates, closes, highs, lows, bars
+
+
+def make_live(last_date, c0, diff=0.5, elapsed=0.5):
+    """live_usable を必ず通る、テスト用の現在値データ。"""
+    next_day = (dt.date.fromisoformat(last_date) + dt.timedelta(days=1)).isoformat()
+    now_str = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    price = round(c0 + diff, 3)
+    return {"ok": True, "date": next_day, "time": now_str,
+            "price": price, "high": round(max(c0, price) + 0.15, 3),
+            "low": round(min(c0, price) - 0.15, 3), "elapsed": elapsed}
+
+
+class RealtimeCoreTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dates, cls.closes, cls.highs, cls.lows, cls.bars = synth_market(1100, 320, seed=42)
+        r, _ = LN.range_series(cls.closes, cls.highs, cls.lows)
+        cls.scale = LN.har_scale(r, None)
+        cls.rows = RT.collect(cls.dates, cls.closes, cls.highs, cls.lows, cls.bars, cls.scale)
+        cls.tab = RT.fit(cls.rows)
+
+    def test_collect_count_and_fit(self):
+        self.assertGreaterEqual(len(self.rows), 300)
+        self.assertIsNotNone(self.tab)
+        self.assertIn(self.tab["k"], RT.K_GRID)
+        self.assertIn(0, self.tab["hours"])
+        self.assertIn(12, self.tab["hours"])
+        self.assertIn(22, self.tab["hours"])
+
+    def test_prob_up_properties(self):
+        c0, s = 150.0, 1.0
+        # 価格=前日終値・経過0なら p_stat と同じ
+        for p_stat in (0.42, 0.50, 0.58):
+            self.assertAlmostEqual(RT.prob_up(p_stat, c0, c0, s, 0.0, self.tab), p_stat, places=6)
+        # 価格が高いほど上がる
+        ps = [RT.prob_up(0.5, c0 + d, c0, s, 12.0, self.tab) for d in (-0.8, -0.3, 0.0, 0.3, 0.8)]
+        for a, b in zip(ps, ps[1:]):
+            self.assertLess(a, b)
+        # 残り時間が少ないほど強くなる（上なら高く、下なら低く）
+        self.assertGreater(RT.prob_up(0.5, c0 + 0.4, c0, s, 20.0, self.tab),
+                           RT.prob_up(0.5, c0 + 0.4, c0, s, 4.0, self.tab))
+        self.assertLess(RT.prob_up(0.5, c0 - 0.4, c0, s, 20.0, self.tab),
+                        RT.prob_up(0.5, c0 - 0.4, c0, s, 4.0, self.tab))
+        # 0.01〜0.99 に収まる
+        p_hi = RT.prob_up(0.95, c0 + 50.0, c0, s, 22.0, self.tab)
+        p_lo = RT.prob_up(0.05, c0 - 50.0, c0, s, 22.0, self.tab)
+        self.assertGreaterEqual(p_lo, 0.01)
+        self.assertLessEqual(p_hi, 0.99)
+        # sg*s*k が 0 以下なら p_stat
+        self.assertEqual(RT.prob_up(0.57, c0 + 1.0, c0, 0.0, 12.0, self.tab), 0.57)
+
+    def test_ranges_properties(self):
+        price, ob_h, ob_l, s = 150.0, 152.5, 147.5, 1.0
+        rg = RT.ranges(price, ob_h, ob_l, s, 12.0, self.tab)
+        self.assertIsNotNone(rg)
+        # ここまでの高値より下・安値より上にならない
+        for v in rg["d1"]["hi"]:
+            self.assertGreaterEqual(v, ob_h)
+        for v in rg["d1"]["lo"]:
+            self.assertLessEqual(v, ob_l)
+        # 遅い時刻ほど幅が狭い
+        early = RT.ranges(price, price, price, s, 2.0, self.tab)["d1"]
+        late = RT.ranges(price, price, price, s, 20.0, self.tab)["d1"]
+        w_early = early["hi"][2] - early["lo"][0]
+        w_late = late["hi"][2] - late["lo"][0]
+        self.assertLess(w_late, w_early)
+        # 翌日もある
+        self.assertIsNotNone(rg["d2"])
+        self.assertEqual(len(rg["d2"]["hi"]), 3)
+        self.assertEqual(len(rg["d2"]["lo"]), 3)
+
+    def test_params_interpolation(self):
+        tab = {"hours": {
+            2: {"sg": 1.0, "u": [0.1, 0.4, 0.8], "d": [-0.8, -0.4, -0.1], "u2": [0.2, 0.6, 1.2], "d2": [-1.2, -0.6, -0.2]},
+            6: {"sg": 0.6, "u": [0.0, 0.2, 0.4], "d": [-0.4, -0.2, 0.0], "u2": [0.1, 0.4, 0.8], "d2": [-0.8, -0.4, -0.1]},
+        }, "k": 0.9}
+        # 中点 x=4 は平均
+        mid = RT.params(tab, 4.0)
+        self.assertAlmostEqual(mid["sg"], 0.8)
+        self.assertAlmostEqual(mid["u"][1], 0.3)
+        self.assertAlmostEqual(mid["d"][0], -0.6)
+        self.assertAlmostEqual(mid["u2"][2], 1.0)
+        # 端より外は端の値
+        self.assertEqual(RT.params(tab, 0.0)["sg"], 1.0)
+        self.assertEqual(RT.params(tab, 23.5)["sg"], 0.6)
+        # ちょうど表にある時刻
+        self.assertEqual(RT.params(tab, 2.0)["sg"], 1.0)
+
+    def test_collect_no_lookahead(self):
+        tz = TM._london()
+        # ロンドン時間 12時以降のバーを大きく書き換える
+        bars_alt = []
+        for t, o, h, l, c in self.bars:
+            if dt.datetime.fromtimestamp(t, tz).hour >= 12:
+                bars_alt.append((t, o + 5.0, h + 5.0, l + 5.0, c + 5.0))
+            else:
+                bars_alt.append((t, o, h, l, c))
+        rows_alt = RT.collect(self.dates, self.closes, self.highs, self.lows, bars_alt, self.scale)
+        self.assertEqual(len(self.rows), len(rows_alt))
+        for r1, r2 in zip(self.rows, rows_alt):
+            for h in range(13):    # h=0..12 の過去バーは 0..11 時のみ
+                self.assertEqual(r1["pts"][h]["price"], r2["pts"][h]["price"])
+                self.assertEqual(r1["pts"][h]["ob_h"], r2["pts"][h]["ob_h"])
+                self.assertEqual(r1["pts"][h]["ob_l"], r2["pts"][h]["ob_l"])
+            # 13時以降は書き換えが反映されている
+            self.assertNotEqual(r1["pts"][13]["price"], r2["pts"][13]["price"])
+
+    def test_evaluate_learns_only_from_first_half(self):
+        sigma_of = lambda j: 0.6  # noqa: E731
+        base1 = {r["j"]: {"hi": [r["c0"] + 0.1, r["c0"] + 0.4, r["c0"] + 1.0],
+                          "lo": [r["c0"] - 1.0, r["c0"] - 0.4, r["c0"] - 0.1]} for r in self.rows}
+        base2 = {r["j"]: {"hi": [r["c0"] + 0.2, r["c0"] + 0.7, r["c0"] + 1.5],
+                          "lo": [r["c0"] - 1.5, r["c0"] - 0.7, r["c0"] - 0.2]} for r in self.rows}
+        ev1 = RT.evaluate(self.rows, 0.5, sigma_of, base1, base2)
+        # 後半の結果を大きく書き換える
+        cut = int(len(self.rows) * RT.TRAIN_RATIO)
+        rows_mod = copy.deepcopy(self.rows)
+        for r in rows_mod[cut:]:
+            r["up"] = not r["up"]
+            r["H"] += 10.0
+            r["L"] -= 10.0
+            for pt in r["pts"].values():
+                pt["price"] += 3.0
+                pt["rem"] = -pt["rem"] - 2.0
+                pt["up"] += 8.0
+                pt["dn"] -= 8.0
+        ev2 = RT.evaluate(rows_mod, 0.5, sigma_of, base1, base2)
+        self.assertEqual(ev1["tab"], ev2["tab"])
+        # 後半の初日の高安を collect 前に変えても、前半の表は同じ
+        highs_mod = list(self.highs)
+        lows_mod = list(self.lows)
+        first_test_i = self.rows[cut]["i"]
+        highs_mod[first_test_i] += 20.0
+        lows_mod[first_test_i] -= 20.0
+        rows_mod2 = RT.collect(self.dates, self.closes, highs_mod, lows_mod, self.bars, self.scale)
+        ev3 = RT.evaluate(rows_mod2, 0.5, sigma_of, base1, base2)
+        self.assertEqual(ev1["tab"], ev3["tab"])
+
+    def test_short_days_unavailable(self):
+        # 120日分（MIN_DAYS=200 未満）は使えない
+        short_bars = self.bars[:120 * 24]
+        res = RT.build(self.dates, self.closes, self.highs, self.lows, short_bars,
+                       self.scale, 0.5, lambda j: 0.6, {}, {})
+        self.assertFalse(res["available"])
+        self.assertLess(res["n_days"], RT.MIN_DAYS)
+
+
+class RealtimeIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dates, cls.closes, cls.highs, cls.lows, cls.bars = synth_market(1100, 320, seed=7)
+        cls.live = make_live(cls.dates[-1], cls.closes[-1], diff=0.55, elapsed=0.55)
+        cls.big_no_live = BM.analyze_big(cls.dates, cls.closes, cls.highs, cls.lows, 0, [],
+                                         live=None, bars=cls.bars)
+        cls.big_live = BM.analyze_big(cls.dates, cls.closes, cls.highs, cls.lows, 0, [],
+                                      live=cls.live, bars=cls.bars)
+
+    def test_live_does_not_change_stat_fields(self):
+        hl0 = self.big_no_live["headline"]
+        hl1 = self.big_live["headline"]
+        self.assertTrue(hl0["rt"]["available"], hl0["rt"])
+        self.assertTrue(hl1["rt"]["available"], hl1["rt"])
+        self.assertIsNotNone(hl1["live"])
+        # live が入っても hl1_stat と p_up_stat は同じ
+        self.assertEqual(hl1["hl1_stat"], hl0["hl1_stat"])
+        self.assertEqual(hl1["p_up_stat"], hl0["p_up_stat"])
+        self.assertEqual(hl1["dir_stat"], hl0["dir_stat"])
+        self.assertIn("cont", hl1["live"])
+        # 新方式が採用された項目は反映されている
+        if hl1["rt"]["adopted_dir"]:
+            self.assertIn("p_up_old", hl1["live"])
+            d2 = hl1["day2"]
+            p1 = hl1["p_up"]
+            self.assertAlmostEqual(d2["p_up"], p1 * d2["given_up"] + (1 - p1) * d2["given_down"], places=3)
+        if hl1["rt"]["adopted_range"]:
+            self.assertEqual(hl1["hl1"]["note"], "いまの値と、残り時間のふだんの動きから計算しています")
+            self.assertEqual(hl1["hl2"]["note"], "いまの値と、残り時間のふだんの動きから計算しています")
+            self.assertGreaterEqual(hl1["hl1"]["high"]["lo"], self.live["high"] - 1e-3)
+            self.assertLessEqual(hl1["hl1"]["low"]["hi"], self.live["low"] + 1e-3)
+
+    def test_without_bars_same_as_before(self):
+        b_omitted = BM.analyze_big(self.dates, self.closes, self.highs, self.lows, 0, [], live=self.live)
+        b_none = BM.analyze_big(self.dates, self.closes, self.highs, self.lows, 0, [], live=self.live, bars=None)
+        self.assertEqual(b_omitted, b_none)
+        self.assertNotIn("rt", b_omitted["headline"])
+        self.assertNotIn("cont", b_omitted["headline"]["live"])
+
+    def test_data_json_has_no_rt_internal_and_serializes(self):
+        res = A.analyze(self.dates, self.closes, [], "sample", True, self.big_live)
+        dumped = json.dumps(res, ensure_ascii=False)
+        self.assertNotIn("_rt", dumped)
+        parsed = json.loads(dumped)
+        self.assertTrue(parsed["big"]["headline"]["rt"]["available"])
+
+    def test_entry_warns_when_live_opposes_plan_without_changing_code(self):
+        big_buy = copy.deepcopy(self.big_live)
+        big_buy["headline"]["p_up_stat"] = 0.56
+        big_buy["headline"]["p_up"] = 0.56
+        en_same = E.build(self.dates, self.closes, self.highs, self.lows, big_buy, 0, "usdjpy", self.live, self.bars)
+        big_buy["headline"]["p_up"] = 0.35
+        en_opp = E.build(self.dates, self.closes, self.highs, self.lows, big_buy, 0, "usdjpy", self.live, self.bars)
+        self.assertEqual(en_opp["code"], en_same["code"])
+        warns = [i for i, c in enumerate(en_opp["checks"]) if c[0] == "warn" and c[1].startswith("いまの値動き：")]
+        ind = [i for i, c in enumerate(en_opp["checks"]) if c[1].startswith("指標")]
+        self.assertEqual(len(warns), 1)
+        self.assertIn("35%", en_opp["checks"][warns[0]][1])
+        self.assertIn("買い", en_opp["checks"][warns[0]][1])
+        self.assertLess(warns[0], ind[0])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
