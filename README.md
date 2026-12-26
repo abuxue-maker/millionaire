@@ -29,6 +29,12 @@
 
 以後、月〜金（世界標準時）は1時間に3回（13・33・53分ごろ）、土曜は日本時間 9:05 ごろに1回、自動更新されます（GitHub の混雑で遅れたり、数時間あいたりすることがあります）。
 
+## Mac から公開サイトを自動更新する（30分ごと）
+GitHub Actions の予定実行は混雑で何時間も飛ぶことがあるため、手元の Mac から30分ごとに GitHub へ更新を頼む仕組みを用意しています（休場中の金曜20時〜日曜17時・ニューヨーク時間は自動で休みます）。
+- Finder で `サイト自動更新.command` をダブルクリックするとメニューが開き、**始める・止める・間隔を変える・いますぐ1回更新** ができます（事前に GitHub CLI の `gh` とログインが必要です）。
+- Mac の電源が入っていてログインしている間だけ動きます（スリープ中や電源オフの間は動きません）。
+- 設定と実行の記録は `~/Library/Application Support/millionaire-site-update/`（中の `config.json` と `log.txt`）に保存されます。
+
 ## 手元の Mac だけで更新する
 - Finder で `更新.command` をダブルクリックすると、最新データを取得してブラウザで画面が開きます。
 - 画面の右下に「今すぐ更新」ボタンが出ます。押すとその場で最新データを取り直します。
@@ -132,5 +138,8 @@
 - `index.html` : 表示ページ
 - `local.py` : 手元の Mac だけでデータを取得・分析し、画面を開くサーバー（`local/` フォルダ内で実行）
 - `更新.command` : Finder からダブルクリックで `local.py` を開くスクリプト
+- `site_update.py` : Mac の launchd から30分ごとに GitHub の自動更新を依頼するツール
+- `サイト自動更新.command` : Finder からダブルクリックで `site_update.py` のメニューを開くスクリプト
 - `test_local.py` : `local.py` のテスト（`python -I test_local.py`）
+- `test_site_update.py` : `site_update.py` のテスト（`python3 -I test_site_update.py`）
 - `test_analyze.py`, `test_big.py`, `test_entry.py`, `test_timing.py`, `test_events.py`, `test_pairs.py`, `test_realtime.py`, `sample.py` : テスト（`python -I test_analyze.py`）
