@@ -43,10 +43,15 @@ GitHub Actions の予定実行は混雑で何時間も飛ぶことがあるた�
 - GitHub への接続やログインは不要です（価格・発言・指標の取得にインターネット接続は必要です）。
 - 手元で更新した結果は、公開サイトには反映されません。
 - 手元のデータと記録は `local/` フォルダに保存されます。リポジトリ側のデータ（`data.json`）のほうが新しくなると、次回の起動時にそちらに置き換わります。
+- **窓なしで自動起動する**:
+  - Finder で `画面の自動起動.command` をダブルクリックして「自動で動くようにする」を選ぶと、Mac にログインするだけで画面サーバーが窓なしで自動起動します。
+  - 自動起動が動いている間は、`更新.command` を開くとブラウザで画面が開くだけになります（新しいプログラムがあれば自動で入れ替わります）。
+  - 止めるときは、もう一度 `画面の自動起動.command` を開いて「止める」を選びます（データ・記録・設定は残ります）。
+  - 自動起動用のプログラムの写し・データ・設定は `~/Library/Application Support/millionaire-server/` に置かれます。
 - **iPhone から開く（家でも外出先でも）**:
   - Mac と iPhone の両方で Tailscale をオンにしておくと、家でも外出先でも Tailscale のアドレス1つで開けます（Tailscale の Funnel のようなインターネット全体への公開は使いません）。
   - 手順: Mac で `更新.command` を開いたままにする → Mac の画面の「iPhone で開く」に出るアドレスを iPhone の Safari で開く → 共有 →「ホーム画面に追加」。
-  - 使える条件: Mac が起動していて（ふたを開けて、電源につなぐのがよい）インターネットにつながっていること、`更新.command` を開いたままにすること、iPhone の Tailscale がオンであること。
+  - 使える条件: Mac が起動していて（ふたを開けて、電源につなぐのがよい）インターネットにつながっていること、自動起動にしていないときは `更新.command` を開いたままにすること、iPhone の Tailscale がオンであること。
   - 合言葉入りのアドレスは、自分だけのものなので人に渡さないでください。
   - Mac を使えないときは、今までの公開サイトを使ってください。
 
@@ -138,8 +143,11 @@ GitHub Actions の予定実行は混雑で何時間も飛ぶことがあるた�
 - `index.html` : 表示ページ
 - `local.py` : 手元の Mac だけでデータを取得・分析し、画面を開くサーバー（`local/` フォルダ内で実行）
 - `更新.command` : Finder からダブルクリックで `local.py` を開くスクリプト
+- `server_setup.py` : Mac の launchd で画面サーバー（`local.py --lan`）を窓なしで自動起動するツール
+- `画面の自動起動.command` : Finder からダブルクリックで `server_setup.py` のメニューを開くスクリプト
 - `site_update.py` : Mac の launchd から30分ごとに GitHub の自動更新を依頼するツール
 - `サイト自動更新.command` : Finder からダブルクリックで `site_update.py` のメニューを開くスクリプト
 - `test_local.py` : `local.py` のテスト（`python -I test_local.py`）
+- `test_server_setup.py` : `server_setup.py` のテスト（`python3 -I test_server_setup.py`）
 - `test_site_update.py` : `site_update.py` のテスト（`python3 -I test_site_update.py`）
 - `test_analyze.py`, `test_big.py`, `test_entry.py`, `test_timing.py`, `test_events.py`, `test_pairs.py`, `test_realtime.py`, `sample.py` : テスト（`python -I test_analyze.py`）

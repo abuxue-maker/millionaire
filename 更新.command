@@ -18,6 +18,9 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
+# 自動起動が登録されていれば、新しいプログラムがあるときだけ入れ替える
+/usr/bin/env python3 server_setup.py sync || true
+
 if command -v caffeinate >/dev/null 2>&1; then
   caffeinate -i /usr/bin/env python3 local.py --lan
 else
