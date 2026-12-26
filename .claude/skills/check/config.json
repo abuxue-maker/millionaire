@@ -1,0 +1,8 @@
+{
+  "pattern": "test_*.py",
+  "skip": [],
+  "timeout_seconds": 180,
+  "max_parallel": 0,
+  "failure_lines": 40,
+  "review_min_changed_lines": 50
+}
