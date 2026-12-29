@@ -120,6 +120,10 @@ details.more[open]>summary{margin-bottom:12px}
 .hbar i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:5px;opacity:.75}
 tr.now td{background:var(--chancebg);font-weight:700}
 .tm td,.tm th{padding:4px 3px;font-size:12.5px}
+.why{margin:6px 0 0}
+.why-t td,.why-t th{padding:5px 3px;font-size:12.5px}
+.why-t .st{text-align:center;font-weight:800;white-space:nowrap}
+.why-t .ok{color:var(--edge)} .why-t .ng{color:#c62828} .why-t .na{color:var(--sub)}
 .size input{width:110px;font:inherit;padding:4px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text)}
 .tier.t0 .name,.tier.t1 .name{font-size:17px}
 </style>
@@ -637,11 +641,40 @@ function renderEntry(){
   const R = E.record;
   const recRows = R ? ["go","small","wait"].map(k => { const r = R.by[k]; return `<tr><td>${r.label}</td><td class="mono">${r.days}日</td><td class="mono">${r.filled}</td><td class="mono">${r.filled ? r.win + "/" + r.filled : "—"}</td><td class="mono">${sp(r.total)}</td></tr>`; }).join("") : "";
   const recent = R && R.recent.length ? `<table style="margin-top:6px"><tr><th>日付</th><th>判定</th><th>向き</th><th>結果</th></tr>${R.recent.map(r => `<tr><td>${md(r.date)}</td><td>${{go:"候補",small:"条件付き",wait:"見送り"}[r.d]}</td><td>${SIDE[r.s]} ${fx(r.e)}</td><td class="mono">${r.f ? sp(r.p) + "pip" : "約定せず"}</td></tr>`).join("")}</table>` : "";
+  let whyHtml = "";
+  const W = E.code === "wait" && E.why && !E.stale ? E.why : null;
+  if (W){
+    const nf = (x) => Number.isFinite(Number(x)) ? Number(x).toLocaleString() : "0";
+    const sg = W.sig || {};
+    const line1 = `過去の合図：${esc(nf(W.days))}日のうち、買い ${esc(nf(sg.U))}日・売り ${esc(nf(sg.D))}日${W.rare ? "（この通貨は、もともとほとんど合図が出ません）" : ""}`;
+    const lack = Array.isArray(W.lack) ? W.lack : [];
+    const line2 = !W.perf_ok && lack.length
+      ? `足りないもの：${lack.map(esc).join("／")}`
+      : (W.perf_ok ? "成績の条件は足りています。今日は別の理由（すぐ上の文）で見送りです。" : "");
+    const conds = Array.isArray(W.conds) ? W.conds : [];
+    const wRows = conds.map(c => {
+      const stCls = c.ok === true ? "ok" : c.ok === false ? "ng" : "na";
+      const stMark = c.ok === true ? "✓" : c.ok === false ? "✗" : "—";
+      return `<tr><td>${esc(c.label)}</td><td class="mono">${esc(c.now)}</td><td class="mono">${esc(c.need)}</td><td class="st ${stCls}">${stMark}</td></tr>`;
+    }).join("");
+    const sideJa = SIDE[W.side] || "買い";
+    const headNote = `${W.has_signal ? "" : "いまは合図が出ていないので、近いほうの"}${sideJa}の条件です。`;
+    const strNote = W.strong ? "「強」です" : "「強」ではありません";
+    whyHtml = `<div class="why">
+      <div class="note">${line1}</div>
+      ${line2 ? `<div class="note">${line2}</div>` : ""}
+      <details style="margin-top:6px"><summary>合格の条件をくわしく見る</summary>
+        <table class="why-t" style="margin-top:4px"><tr><th>条件</th><th>いま</th><th>必要</th><th class="st">判定</th></tr>${wRows}</table>
+        <div class="note">${esc(headNote)}5つ全部が ✓ で「エントリー候補」になります。上の4つが ✓ か、上の3つが ✓ で「根拠：強」の日は「条件付き（小さく）」です（今日の根拠は${strNote}）。「合図」は、上の確率が52%以上か48%以下になった日のことで、合図が出ても成績が届かなければ見送りです。「偶然ではない確かさ」と「合図のない日との差」は、数字が大きいほど偶然とは考えにくいことを示します。</div>
+      </details>
+    </div>`;
+  }
   el.innerHTML = `
     <div class="ent ${esc(E.code)}">
       <div class="note" style="margin:0">エントリー判断（入るか・どこで入るか・どこで切るか）</div>
       <div class="name">${E.code==="go" ? "✓ " : E.code==="small" ? "△ " : ""}${esc(E.label)}</div>
       <div style="font-size:14.5px">${esc(E.summary)}</div>
+      ${whyHtml}
       ${plan}
       ${chk}
       ${evHtml}

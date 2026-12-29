@@ -21,6 +21,7 @@ FAINT = 0.02          # 50%から2pt未満は「ほぼ五分」（bigmove と同
 Z_OK = 1.64           # 平均損益がプラスであることの検証（片側5%）
 MIN_TRADES = 100      # これ未満の取引数では、成績を判断に使わない
 LATE = 0.85           # 当日がここまで経過したら、新規は見送り
+RARE_SIG = 0.05       # 合図の出た日がこの割合未満なら「ほとんど合図が出ない」と書く
 COSTS = {"usdjpy": 0.003, "eurjpy": 0.006, "gbpjpy": 0.012}   # 円（スプレッド＋滑り、1往復）
 PAIR_NAMES = {"usdjpy": "ドル円", "eurjpy": "ユーロ円", "gbpjpy": "ポンド円"}
 METHODS = ("limit", "market")
@@ -388,6 +389,90 @@ def decide(side, p, strength, bt, stmt_level, zone, tier, live):
     return code, method, tp, g, checks, summary
 
 
+def why(p, strength, bt):
+    """見送りの理由を画面に出すための情報。"""
+    if p is None:
+        return None
+    days = bt.get("days", 0)
+    mc = bt["rules"][rule_key("market", "close")]
+    sig = {"U": mc["U"].get("n_sig", 0), "D": mc["D"].get("n_sig", 0)}
+    rare = days > 0 and (sig["U"] + sig["D"]) / days < RARE_SIG
+    sig_side = side_of(p)
+    has_signal = sig_side is not None
+    side = sig_side if has_signal else ("U" if p >= 0.5 else "D")
+    method, tp = best_rule(bt, side)
+    st = bt["rules"][rule_key(method, tp)][side]
+
+    thr_pct = round((0.5 + FAINT) * 100, 2)
+    thr_s = f"{thr_pct:g}"
+    p_need = f"{thr_s}%以上"
+    pp = p if side == "U" else 1 - p
+    pp_pct = pp * 100
+    if has_signal:
+        p_now = f"{pp_pct:.1f}%"
+    else:
+        s1 = f"{pp_pct:.1f}"
+        if float(s1) < thr_pct:
+            p_now = f"{s1}%"
+        else:
+            s2 = f"{pp_pct:.2f}"
+            p_now = f"{s2}%" if float(s2) < thr_pct else f"{thr_s}%未満"
+
+    n = st.get("n", 0)
+    n_ok = n >= MIN_TRADES
+    n_now = f"{n:,}回"
+    n_need = f"{MIN_TRADES:,}回以上"
+
+    avg = st.get("avg") if n_ok else None
+    avg_now = "—" if avg is None else f"{avg:+.1f}pip"
+    avg_ok = None if avg is None else avg > 0
+
+    z = st.get("z") if n_ok else None
+    z_need = f"{Z_OK:.2f}以上"
+    z_now = "—" if z is None else f"{z:.2f}"
+    z_ok = None if z is None else z >= Z_OK
+
+    zd = st.get("z_diff") if n_ok else None
+    zd_now = "—" if zd is None else f"{zd:.2f}"
+    zd_ok = None if zd is None else zd >= Z_OK
+
+    conds = [
+        {"key": "p", "label": "上の確率" if side == "U" else "下の確率", "now": p_now, "need": p_need, "ok": has_signal},
+        {"key": "n", "label": "検証の回数", "now": n_now, "need": n_need, "ok": n_ok},
+        {"key": "avg", "label": "1回平均の損益", "now": avg_now, "need": "プラス", "ok": avg_ok},
+        {"key": "z", "label": "偶然ではない確かさ", "now": z_now, "need": z_need, "ok": z_ok},
+        {"key": "zd", "label": "合図のない日との差", "now": zd_now, "need": z_need, "ok": zd_ok},
+    ]
+
+    lack = []
+    if not has_signal:
+        gap = max(0.1, ((0.5 + FAINT) - pp) * 100)
+        lack.append(f"{SIDE_LABEL[side]}の合図まで、あと{gap:.1f}ポイント（いま{p_now}、必要は{p_need}）")
+    if not n_ok:
+        lack.append(f"検証の回数が足りない（いま{n_now}、必要は{n_need}）")
+    if avg_ok is False:
+        lack.append(f"1回平均の損益がプラスでない（いま{avg_now}）")
+    if z_ok is False:
+        lack.append(f"成績が偶然の範囲（確かさ いま{z_now}、必要は{z_need}）")
+    if zd_ok is False:
+        lack.append(f"合図のない日と差がない（差 いま{zd_now}、必要は{z_need}）")
+
+    g = grade(st) if (n_ok and avg is not None and z is not None) else "short"
+    strong = strength == 2
+    perf_ok = has_signal and (g in ("verified", "trend") or (g == "positive" and strong))
+    return {
+        "days": days,
+        "sig": sig,
+        "rare": rare,
+        "side": side,
+        "has_signal": has_signal,
+        "conds": conds,
+        "lack": lack,
+        "perf_ok": perf_ok,
+        "strong": strong,
+    }
+
+
 def build(dates, closes, highs, lows, big, stmt_level, pair="usdjpy", live=None, bars=None):
     """画面に出すエントリー判断。live は、使える現在値（bigmove.live_usable を通したもの）か None。"""
     import bigmove as B
@@ -459,6 +544,7 @@ def build(dates, closes, highs, lows, big, stmt_level, pair="usdjpy", live=None,
     return {"available": True, "code": code, "label": DECISION_LABEL[code], "summary": summary,
             "base": base,
             "side": side, "p_up": p, "grade": g, "checks": checks, "plan": plan, "position": pos,
+            "why": why(p, h.get("strength", 0), bt),
             "backtest": bt, "split_date": dates[bt["from"]] if bt.get("from") is not None else None,
             "cost": cost, "cost_pips": pips(cost), "pair": pair, "pair_name": PAIR_NAMES.get(pair, pair),
             "min_trades": MIN_TRADES, "log_row": log_row}

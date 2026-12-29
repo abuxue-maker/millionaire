@@ -180,6 +180,129 @@ class DecideTests(unittest.TestCase):
         self.assertEqual([c[2] for c in en["checks"] if len(c) == 3], ["time", "hour", "event"])
 
 
+class WhyTests(unittest.TestCase):
+    def bt(self, u=None, d=None, days=1766):
+        empty = {"n": 0, "n_sig": 0}
+        su = dict(u) if u is not None else dict(empty)
+        sd = dict(d) if d is not None else dict(empty)
+        return {
+            "days": days,
+            "rules": {E.rule_key(m, tp): {"U": dict(su), "D": dict(sd)} for m, tp in E.RULES},
+        }
+
+    def test_usdjpy_like_positive_and_strength(self):
+        st = {"n": 1273, "n_sig": 1273, "win": 0.52, "avg": 3.4, "z": 1.47, "z_diff": 0.37, "avg_rest": 1.0}
+        bt = self.bt(u=st, days=1766)
+        w1 = E.why(0.568, 1, bt)
+        self.assertEqual(w1["days"], 1766)
+        self.assertEqual(w1["sig"], {"U": 1273, "D": 0})
+        self.assertFalse(w1["rare"])
+        self.assertEqual(w1["side"], "U")
+        self.assertTrue(w1["has_signal"])
+        self.assertFalse(w1["perf_ok"])
+        self.assertFalse(w1["strong"])
+        self.assertEqual([c["key"] for c in w1["conds"]], ["p", "n", "avg", "z", "zd"])
+        self.assertEqual([c["ok"] for c in w1["conds"]], [True, True, True, False, False])
+        self.assertEqual(w1["conds"][0]["now"], "56.8%")
+        self.assertEqual(w1["conds"][0]["need"], "52%以上")
+        self.assertEqual(w1["conds"][1]["now"], "1,273回")
+        self.assertEqual(w1["conds"][2]["now"], "+3.4pip")
+        self.assertEqual(w1["conds"][3]["now"], "1.47")
+        self.assertEqual(w1["conds"][4]["now"], "0.37")
+        self.assertEqual(len(w1["lack"]), 2)
+        self.assertIn("1.47", w1["lack"][0])
+        self.assertIn("0.37", w1["lack"][1])
+
+        w2 = E.why(0.568, 2, bt)
+        self.assertTrue(w2["perf_ok"])
+        self.assertTrue(w2["strong"])
+        self.assertEqual(len(w2["lack"]), 2)
+
+    def test_even_odds_zero_signals_rare(self):
+        bt = self.bt(days=1766)
+        w = E.why(0.5168, 0, bt)
+        self.assertFalse(w["has_signal"])
+        self.assertEqual(w["side"], "U")
+        self.assertTrue(w["rare"])
+        self.assertFalse(w["perf_ok"])
+        self.assertEqual([c["ok"] for c in w["conds"]], [False, False, None, None, None])
+        self.assertEqual([c["now"] for c in w["conds"][2:]], ["—", "—", "—"])
+        self.assertEqual(len(w["lack"]), 2)
+        self.assertIn("あと0.3ポイント", w["lack"][0])
+        self.assertIn("51.7%", w["lack"][0])
+        self.assertIn("検証の回数が足りない", w["lack"][1])
+        self.assertIn("0回", w["lack"][1])
+
+    def test_short_side_and_boundary_rounding(self):
+        bt = self.bt(days=1000)
+        wd = E.why(0.4850, 0, bt)
+        self.assertEqual(wd["side"], "D")
+        self.assertFalse(wd["has_signal"])
+        self.assertEqual(wd["conds"][0]["label"], "下の確率")
+        self.assertEqual(wd["conds"][0]["now"], "51.5%")
+        self.assertIn("売りの合図まで", wd["lack"][0])
+        self.assertIn("あと0.5ポイント", wd["lack"][0])
+
+        w97 = E.why(0.5197, 0, bt)
+        self.assertFalse(w97["has_signal"])
+        self.assertEqual(w97["conds"][0]["now"], "51.97%")
+        self.assertIn("あと0.1ポイント", w97["lack"][0])
+
+        w99 = E.why(0.51999, 0, bt)
+        self.assertFalse(w99["has_signal"])
+        self.assertEqual(w99["conds"][0]["now"], "52%未満")
+
+        w52 = E.why(0.52, 0, bt)
+        self.assertTrue(w52["has_signal"])
+        self.assertEqual(w52["side"], "U")
+        self.assertEqual(w52["conds"][0]["now"], "52.0%")
+        self.assertTrue(w52["conds"][0]["ok"])
+
+    def test_negative_trend_verified_and_none(self):
+        neg = E.why(0.56, 1, self.bt(u={"n": 300, "n_sig": 300, "win": 0.45, "avg": -1.2, "z": -0.8, "z_diff": -0.5}))
+        self.assertFalse(neg["perf_ok"])
+        self.assertEqual([c["ok"] for c in neg["conds"]], [True, True, False, False, False])
+        self.assertEqual(neg["conds"][2]["now"], "-1.2pip")
+        self.assertEqual(len(neg["lack"]), 3)
+        self.assertIn("プラスでない", neg["lack"][0])
+
+        trd = E.why(0.56, 1, self.bt(u={"n": 300, "n_sig": 300, "win": 0.55, "avg": 3.0, "z": 2.1, "z_diff": 0.5}))
+        self.assertTrue(trd["perf_ok"])
+        self.assertEqual([c["ok"] for c in trd["conds"]], [True, True, True, True, False])
+        self.assertEqual(len(trd["lack"]), 1)
+
+        trd_no_zd = E.why(0.56, 1, self.bt(u={"n": 300, "n_sig": 300, "win": 0.55, "avg": 3.0, "z": 2.1}))
+        self.assertTrue(trd_no_zd["perf_ok"])
+        self.assertEqual(trd_no_zd["conds"][4]["now"], "—")
+        self.assertIsNone(trd_no_zd["conds"][4]["ok"])
+        self.assertEqual(trd_no_zd["lack"], [])
+
+        ver = E.why(0.56, 1, self.bt(u={"n": 300, "n_sig": 300, "win": 0.58, "avg": 4.5, "z": 2.3, "z_diff": 1.9}))
+        self.assertTrue(ver["perf_ok"])
+        self.assertEqual([c["ok"] for c in ver["conds"]], [True, True, True, True, True])
+        self.assertEqual(ver["lack"], [])
+
+        self.assertIsNone(E.why(None, 0, self.bt()))
+
+    def test_perf_ok_matches_decide(self):
+        cases = [
+            {"n": 50, "n_sig": 50, "win": 0.6, "avg": 5.0, "z": 3.0, "z_diff": 3.0},
+            {"n": 300, "n_sig": 300, "win": 0.45, "avg": -1.5, "z": -1.2, "z_diff": -0.5},
+            {"n": 300, "n_sig": 300, "win": 0.52, "avg": 1.2, "z": 1.1, "z_diff": 0.4},
+            {"n": 300, "n_sig": 300, "win": 0.55, "avg": 3.5, "z": 2.2, "z_diff": 0.5},
+            {"n": 300, "n_sig": 300, "win": 0.55, "avg": 3.5, "z": 2.2},
+            {"n": 300, "n_sig": 300, "win": 0.57, "avg": 4.2, "z": 2.5, "z_diff": 2.0},
+        ]
+        for st in cases:
+            bt = self.bt(u=st, d=st)
+            for p in (0.51, 0.56, 0.44):
+                side = E.side_of(p)
+                for strength in (0, 1, 2):
+                    code, *_ = E.decide(side, p, strength, bt, 0, False, 0, None)
+                    w = E.why(p, strength, bt)
+                    self.assertEqual(w["perf_ok"], code != "wait", (st, p, strength, code))
+
+
 class LogTests(unittest.TestCase):
     def test_resolve_and_record(self):
         dates = ["2026-01-05", "2026-01-06", "2026-01-07"]
@@ -251,6 +374,9 @@ class IntegrationTests(unittest.TestCase):
             self.assertTrue(en["available"], en)
             self.assertIn(en["code"], ("go", "small", "wait"))
             self.assertIn("record", en)
+            self.assertIn("why", en)
+            self.assertIsNotNone(en["why"])
+            self.assertEqual(len(en["why"]["conds"]), 5)
             self.assertEqual(en["pair"], "usdjpy")
             for k in en["backtest"]["rules"]:
                 self.assertIn("every", en["backtest"]["rules"][k])
