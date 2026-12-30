@@ -1,1 +1,1 @@
-Yahoo Finance (JPY=X 日足終値) ＋1時間足で直近729日を補正
+Yahoo Finance (JPY=X 日足終値) ＋1時間足で直近730日を補正
