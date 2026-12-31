@@ -1,7 +1,7 @@
 {
- "updated": "2026-12-31 11:40 UTC",
- "ok": true,
- "error": "",
+ "updated": "2026-12-31 19:05 UTC",
+ "ok": false,
+ "error": "一覧202701: HTTP Error 404: Not Found",
  "items": [
   {
    "date": "2026-12-22",
